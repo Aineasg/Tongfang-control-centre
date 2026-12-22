@@ -2,8 +2,11 @@
 name = "gpu-hal"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 app-config = { path = "../app-config" }
 nvml-wrapper.workspace = true
 log.workspace = true
+serde.workspace = true
+serde_json.workspace = true

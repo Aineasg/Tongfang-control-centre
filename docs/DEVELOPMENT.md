@@ -14,33 +14,23 @@ variant and **do not work here** — do not "correct" `app-config` against them.
 ## Commands
 
 ```bash
-cargo build --workspace            # all crates
 cargo build --workspace --release
-cargo test --workspace             # encode_write + buffer_to_int unit tests
-cargo test -p app-config           # single crate
-cargo test -p ec-hal buffer_to_int # single test by name
-
-cargo run -p gui --release         # the app — always --release, see below
-cargo run -p app-core --example status   # read-only hardware smoke test, zero writes
-cargo run -p ec-hal --example ec_snapshot  # dump the 256-byte EC window
-cargo run -p ec-hal --example ec_diff      # before/after EC diff
+cargo test --workspace                       # nothing here touches hardware
+cargo clippy --workspace --all-targets       # kept clean
+cargo run --release                   # the app
+cargo run --release -- status                # read-only check
+cargo run -p ec-hal --example ec_snapshot    # dump the 256-byte EC window
+cargo run -p ec-hal --example ec_diff -- A B # compare two dumps
+cargo run -p control-center --example preview -- Performance shot.ppm  # made-up readings
+(cd tools/ec-try && python3 -B -m unittest)  # the hardware trial tool
+(cd tools/fake-ec && python3 -B -m unittest) # the pretend EC
 ```
 
-`--release` is not optional when judging GUI responsiveness — a debug build of
-an immediate-mode GUI redraws noticeably slower and has repeatedly been
-mistaken for a real regression.
+Rust 1.100 or newer (edition 2024). Build deps (Arch): `base-devel pkgconf
+libusb hidapi libxkbcommon libxcb libxkbcommon-x11`.
 
-Build deps (Arch): `base-devel pkgconf libusb hidapi libxkbcommon libxcb libxkbcommon-x11`.
+## Code rules
 
-Verified 2026-07-22 on rust/cargo 1.97.1: `cargo build --workspace`,
-`cargo test --workspace` (9 tests) and `cargo clippy --workspace` all pass
-clean.
-
-## Lint and formatting — read before running either
-
-**`cargo clippy --workspace` is clean and usable as a gate** (since
-2026-07-22). The PWM range guards in `ec-hal` that used to be dead code
-(`u8 > 255` is always false, a deny-by-default clippy error) now compare as
-`u16`, so they actually fire if `fan::MAX_PWM` is ever lowered below 255 —
-and the guard range covers all five custom-curve registers
-(`EC_ADDR_CPU_FAN_L1_PWM + 0..=4`), not just the first two. Keep it that way.
+One file, one job; keep files near 300 lines and functions near 40. EC bytes come
+from the vendor recording, never from guesses. EC addresses and limits live in
+`app-config`. Update `ARCHITECTURE.md` and `CHANGELOG.md` with each change.

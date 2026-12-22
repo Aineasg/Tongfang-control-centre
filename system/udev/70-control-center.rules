@@ -23,10 +23,10 @@ SUBSYSTEM=="hidraw", ATTRS{idVendor}=="048d", TAG+="uaccess"
 
 # Evision / Redragon K552 V2 keyboard
 SUBSYSTEM=="usb", ATTRS{idVendor}=="320f", ATTRS{idProduct}=="5000", TAG+="uaccess"
-SUBSYSTEM=="hidraw", ATTRS{idVendor}=="320f", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="320f", ATTRS{idProduct}=="5000", TAG+="uaccess"
 
 # Logitech G502 HERO mouse
 SUBSYSTEM=="usb", ATTRS{idVendor}=="046d", ATTRS{idProduct}=="c08b", TAG+="uaccess"
-SUBSYSTEM=="hidraw", ATTRS{idVendor}=="046d", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="046d", ATTRS{idProduct}=="c08b", TAG+="uaccess"
 
 LABEL="control_center_end"

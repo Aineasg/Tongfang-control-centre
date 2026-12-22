@@ -1,0 +1,30 @@
+[package]
+name = "control-center"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+# One program: the window, the background service and the commands for shells.
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "control-center"
+path = "src/main.rs"
+
+[dependencies]
+app-config = { path = "../app-config" }
+app-core = { path = "../app-core" }
+ec-hal = { path = "../ec-hal" }
+gpu-hal = { path = "../gpu-hal" }
+battery-hal = { path = "../battery-hal" }
+kbd-hal = { path = "../kbd-hal" }
+store = { path = "../store" }
+eframe.workspace = true
+# Already part of eframe; named here only to run its event loop ourselves (src/idle_loop.rs).
+winit = { version = "0.30.13", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+libc.workspace = true
+log.workspace = true
+env_logger.workspace = true

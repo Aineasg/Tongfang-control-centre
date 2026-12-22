@@ -13,9 +13,9 @@
 //! The keyboard is left showing the last frame — start the app, or pick any
 //! colour, to get your own colours back.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use kbd_hal::anim::{Animation, AnimationState};
+use kbd_hal::anim::{Animation, AnimationState, FRAME_INTERVAL};
 use kbd_hal::KeyboardController;
 
 fn main() {
@@ -29,13 +29,13 @@ fn main() {
         std::process::exit(2);
     };
 
-    let kbd = KeyboardController::new();
+    let mut kbd = KeyboardController::new();
     if !kbd.is_available() {
         eprintln!("ITE 8291 not open — is the app still running?");
         std::process::exit(1);
     }
 
-    let interval = Duration::from_secs_f64(kind.frame_interval(5));
+    let interval = FRAME_INTERVAL;
     println!("{} for {secs}s at {:.0}ms/frame", kind.name(), interval.as_secs_f64() * 1000.0);
 
     let mut state = AnimationState::new(kind, (50, 20, 0));
@@ -43,7 +43,7 @@ fn main() {
     let mut frames = 0u32;
     while start.elapsed().as_secs_f64() < secs {
         let frame_start = Instant::now();
-        kbd.push_frame(&state.tick());
+        kbd.push_frame(&state.tick(5));
         frames += 1;
         if let Some(rest) = interval.checked_sub(frame_start.elapsed()) {
             std::thread::sleep(rest);
@@ -56,7 +56,7 @@ fn main() {
     // Last frame as ASCII, brightest first. Row 5 (function row) prints at the
     // top so the picture matches the physical keyboard — fire should be dense
     // at the bottom and ragged at the top.
-    let frame = state.tick();
+    let frame = state.tick(5);
     println!("\nlast frame (row 5 = function row, top):");
     for row in (0..6u8).rev() {
         print!("  r{row} ");
@@ -67,9 +67,9 @@ fn main() {
                     let lum = r as u32 + g as u32 + b as u32;
                     match lum {
                         0 => '.',
-                        1..=25 => '-',
-                        26..=55 => '+',
-                        56..=90 => '*',
+                        1..=127 => '-',
+                        128..=280 => '+',
+                        281..=459 => '*',
                         _ => '#',
                     }
                 }

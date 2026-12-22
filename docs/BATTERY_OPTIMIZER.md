@@ -1,7 +1,7 @@
 # Battery optimizer (`battery-hal`)
 
-A port of my `battery_optimize.fish` into a crate the GUI can drive
-from the Battery tab. Same 13 tuning steps, run on demand.
+Grew out of my `battery_optimize.fish`; run on demand from the Battery page.
+Unplugging already does part of it by itself (the service).
 
 ## What was deliberately left out
 
@@ -22,12 +22,12 @@ here touches `/usr/local/bin/battery_optimize.fish` or the unit file.
 
 The script had no revert path, and did not need one: it ran on unplug and a
 reboot cleared everything. As a button in an app you leave open, that is not
-acceptable — the aggressive preset leaves you on **one P-core at 2 GHz**, and
+acceptable — the aggressive preset leaves you on **one P-core at 1.2 GHz**, and
 "reboot to get your laptop back" is not a reasonable undo.
 
 So every step records the prior value into `SavedState` before writing, and
 `restore()` puts it back. The state is persisted to
-`~/.config/rgb-fan-controller/battery-saved-state.json`, so closing the app
+the database (`data/control-center.db`), so closing the app
 mid-optimization does not strand the machine.
 
 Two ordering details that matter:
@@ -64,62 +64,47 @@ The two tidier interfaces are both unusable here: `/sys/devices/system/cpu/types
 does not exist on this kernel, and `cpu_capacity` reads a uniform 1024 for all
 32 threads.
 
-## Privileges — the open decision
+## Permissions
 
-Nearly every write needs root. Run unprivileged, each step reports
-`StepStatus::Denied` individually and `Report::needs_root()` goes true, so the
-UI can say precisely which steps were refused rather than failing as a blob.
+Most settings are root-only. `control-center-hw-perms.service` hands them to the
+`hwctl` group; the page greys out whatever this user may not write. After a
+newer copy of the service, install it and reopen the app:
 
-There are three ways to give it privileges, and **which one to use has not been
-decided yet**:
+```fish
+sudo cp "system/systemd/control-center-hw-perms.service" /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl restart control-center-hw-perms.service
+```
 
-1. **Run the whole GUI elevated.** Simplest, worst — an RGB/fan app running as
-   root all the time to make one button work.
-2. **A `pkexec` helper binary** with `apply`/`restore` subcommands and a polkit
-   policy scoped to it. One auth prompt per run, no persistent privilege. This
-   is the standard answer and probably the right one; it means a second binary
-   and a `.policy` file.
-3. **Extend `control-center-hw-perms.service`** to chmod the needed paths. This
-   fits the pattern already used for `/proc/acpi/call` and the `ec_sys` window,
-   but it is a poor fit here: the paths are numerous, several are created at
-   runtime (per-CPU `cpufreq` dirs vanish when a CPU goes offline), and
-   loosening permissions on `cpu*/online` and the RAPL constraints system-wide
-   is a much broader grant than the two files the service currently touches.
+## Steps
 
-Until one is chosen, the tab works and reports what it could not do.
+All are undone by Restore or a reboot, except interrupt placement if the
+kernel renumbers interrupts.
 
-## Steps, and which are reversible
+| Step | Notes |
+|---|---|
+| Energy preference → `power` | per online core |
+| Turbo off | `intel_pstate/no_turbo` |
+| Offline P-cores | CPU 0 cannot be offlined |
+| Limit E-cores | Aggressive keeps 4 of 16 |
+| Max frequency cap | after the core steps; Aggressive 1.2 GHz |
+| IRQ affinity → E-cores | |
+| PL1 cap | Aggressive 15 W |
+| PCIe ASPM | |
+| PCIe runtime PM | root ports and driverless bridges |
+| NVMe runtime PM | controller PCI device |
 
-| Step | Reversible | Notes |
-|---|---|---|
-| TLP battery mode | no | external tool; re-run `tlp ac` yourself |
-| EPP → `power` | yes | per `cpufreq` policy |
-| Turbo off | yes | `intel_pstate/no_turbo`, falls back to per-policy `boost` |
-| Max frequency cap | yes | default 2.0 GHz |
-| Offline P-cores | yes | CPU 0 is the BSP and cannot be offlined at all |
-| Limit E-cores | yes | default keeps 10 of 16 |
-| IRQ affinity → E-cores | no | not captured; a reboot or manual reset restores |
-| PL1 cap | yes | `intel-rapl` constraint 0, default 28 W |
-| PCIe ASPM | yes | parses the bracketed active policy to save it |
-| `powertop --auto-tune` | no | external tool, no inverse |
-| dGPU `_PS3` | no | re-enable by reloading the driver / reboot |
-| PCIe runtime PM | yes | root ports + driverless bridges |
-| NVMe runtime PM | yes | controller PCI device |
+The NVIDIA card is not touched: the driver sleeps it once no program has it open.
 
-The three "no"s are inherent to the underlying operation, not oversights —
-`powertop --auto-tune` has no inverse and IRQ affinity masks are not saved.
-Worth fixing for IRQs if it ever matters; the others cannot be fixed here.
-
-APST is only *reported*, never written: it is fixed at probe time by the
-`nvme_core.default_ps_max_latency_us` boot parameter.
+APST is only *reported*, never written: it is fixed at boot by the
+`nvme_core.default_ps_max_latency_us` parameter.
 
 ## Presets
 
-- `Config::default()` — the fish script's values exactly (2.0 GHz, 10 E-cores,
-  28 W PL1, everything on).
-- `Config::conservative()` — no core offlining, no frequency cap, no IRQ
-  pinning, PL1 45 W. For when you want the cheap wins without dropping to one
-  P-core.
+- **Aggressive** (`Config::default()`): everything, at 1.2 GHz, 4 E-cores, 15 W.
+- **Conservative**: no cores off, no frequency cap, no IRQ moves, 45 W.
+
+Neither has been measured yet; use **Measure power** on battery to compare.
 
 ## Verified on hardware (2026-07-22)
 

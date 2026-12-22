@@ -2,6 +2,7 @@
 name = "rgb-devices"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 hidapi.workspace = true

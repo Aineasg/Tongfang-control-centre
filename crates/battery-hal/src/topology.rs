@@ -6,15 +6,15 @@
 //! and offlining the wrong 15 CPUs is not a mistake worth risking. So we
 //! derive it instead.
 //!
-//! Method: group CPUs by `cpufreq/cpuinfo_max_freq`. On this chassis that
-//! reads 5.6-5.8 GHz for P-core threads and 4.1 GHz for E-cores — an
-//! unambiguous split. (`cpu_capacity` is uniform 1024 here and
-//! `/sys/devices/system/cpu/types/` is absent, so neither of the tidier
-//! interfaces is usable.)
+//! Method: the kernel lists the two core types of a hybrid Intel processor in
+//! `/sys/devices/cpu_core/cpus` and `/sys/devices/cpu_atom/cpus`. Maximum clock
+//! speed is not used: favoured cores make a non-hybrid processor look hybrid.
 
 use crate::sysfs;
 
 const CPU_ROOT: &str = "/sys/devices/system/cpu";
+const PERFORMANCE_CPUS: &str = "/sys/devices/cpu_core/cpus";
+const EFFICIENCY_CPUS: &str = "/sys/devices/cpu_atom/cpus";
 
 #[derive(Debug, Clone, Default)]
 pub struct Topology {
@@ -25,36 +25,17 @@ pub struct Topology {
 }
 
 impl Topology {
-    /// Probe the running system. Returns an empty topology if `cpufreq` is
-    /// unavailable (e.g. no `intel_pstate`), which every caller treats as
-    /// "skip the core-offlining steps" rather than as an error.
+    /// Probe the running system. Without both core lists every CPU counts as a
+    /// P-core, so the steps that switch cores off skip themselves.
     pub fn detect() -> Self {
-        let mut by_freq: Vec<(usize, u64)> = Vec::new();
-        for cpu in 0..num_cpus() {
-            if let Some(f) = sysfs::read_u64(format!("{CPU_ROOT}/cpu{cpu}/cpufreq/cpuinfo_max_freq")) {
-                by_freq.push((cpu, f));
+        let performance = sysfs::read_str(PERFORMANCE_CPUS);
+        let efficiency = sysfs::read_str(EFFICIENCY_CPUS);
+        match (performance, efficiency) {
+            (Some(performance), Some(efficiency)) => {
+                Self { p_cores: cpu_list(&performance), e_cores: cpu_list(&efficiency) }
             }
+            _ => Self { p_cores: (0..num_cpus()).collect(), e_cores: Vec::new() },
         }
-        if by_freq.is_empty() {
-            return Self::default();
-        }
-
-        // Split at the midpoint between the slowest and fastest max-frequency.
-        // With only one distinct frequency (a non-hybrid CPU) everything lands
-        // in `p_cores` and the E-core steps become no-ops — correct behaviour.
-        let min = by_freq.iter().map(|&(_, f)| f).min().unwrap_or(0);
-        let max = by_freq.iter().map(|&(_, f)| f).max().unwrap_or(0);
-        let threshold = min + (max - min) / 2;
-
-        let mut topo = Self::default();
-        for (cpu, freq) in by_freq {
-            if freq > threshold {
-                topo.p_cores.push(cpu);
-            } else {
-                topo.e_cores.push(cpu);
-            }
-        }
-        topo
     }
 
     pub fn is_hybrid(&self) -> bool {
@@ -68,6 +49,18 @@ impl Topology {
         }
         format!("{} P-core threads, {} E-cores", self.p_cores.len(), self.e_cores.len())
     }
+}
+
+/// The kernel's list form, such as `0-7,16`.
+fn cpu_list(text: &str) -> Vec<usize> {
+    let mut cpus = Vec::new();
+    for part in text.trim().split(',') {
+        let (first, last) = part.split_once('-').unwrap_or((part, part));
+        if let (Ok(first), Ok(last)) = (first.parse::<usize>(), last.parse::<usize>()) {
+            cpus.extend(first..=last);
+        }
+    }
+    cpus
 }
 
 /// Count logical CPUs by enumerating `cpu[0-9]*` directories.
@@ -95,4 +88,15 @@ pub fn set_online(cpu: usize, online: bool) -> sysfs::WriteOutcome {
         return sysfs::WriteOutcome::Absent;
     }
     sysfs::write_str(format!("{CPU_ROOT}/cpu{cpu}/online"), if online { "1" } else { "0" })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_kernels_cpu_lists() {
+        assert_eq!(cpu_list("0-3,8\n"), vec![0, 1, 2, 3, 8]);
+        assert!(cpu_list("").is_empty());
+    }
 }

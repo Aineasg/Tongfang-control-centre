@@ -211,7 +211,7 @@ pub fn keyboard_layout() -> &'static [(&'static str, Vec<LayoutKey>)] {
             k("`~", "grave", 1.0),
             k("1", "1", 1.0), k("2", "2", 1.0), k("3", "3", 1.0), k("4", "4", 1.0), k("5", "5", 1.0),
             k("6", "6", 1.0), k("7", "7", 1.0), k("8", "8", 1.0), k("9", "9", 1.0), k("0", "0", 1.0),
-            k("-", "minus", 1.0), k("=+", "equal", 1.0), k("⌫", "backspace", 2.0),
+            k("-", "minus", 1.0), k("=+", "equal", 1.0), k("Bksp", "backspace", 2.0),
             k("", "", 0.5),
             k("Num", "numlock", 1.0), k("/", "numpad_divide", 1.0),
             k("*", "numpad_multiply", 1.0), k("−", "numpad_minus", 1.0),
@@ -222,7 +222,7 @@ pub fn keyboard_layout() -> &'static [(&'static str, Vec<LayoutKey>)] {
             k("Y", "y", 1.0), k("U", "u", 1.0), k("I", "i", 1.0), k("O", "o", 1.0), k("P", "p", 1.0),
             k("[{", "lbracket", 1.0), k("]}", "rbracket", 1.0),
             // Tall ISO Enter starts here and visually wraps down a row.
-            k("↵", "enter", 1.5),
+            k("Enter", "enter", 1.5),
             k("", "", 0.5),
             k("7", "numpad_7", 1.0), k("8", "numpad_8", 1.0), k("9", "numpad_9", 1.0),
             k("+", "numpad_plus", 1.0),
@@ -239,14 +239,14 @@ pub fn keyboard_layout() -> &'static [(&'static str, Vec<LayoutKey>)] {
             k("", "", 1.0),
         ]),
         ("zxcv", vec![
-            k("⇧", "lshift", 1.25), k("\\|", "backslash_left", 1.0),
+            k("Shift", "lshift", 1.25), k("\\|", "backslash_left", 1.0),
             k("Z", "z", 1.0), k("X", "x", 1.0), k("C", "c", 1.0), k("V", "v", 1.0), k("B", "b", 1.0),
             k("N", "n", 1.0), k("M", "m", 1.0),
             k(",<", "comma", 1.0), k(".>", "period", 1.0), k("/?", "slash", 1.0),
-            k("⇧", "rshift", 2.75),
+            k("Shift", "rshift", 2.75),
             k("", "", 0.5),
             k("1", "numpad_1", 1.0), k("2", "numpad_2", 1.0), k("3", "numpad_3", 1.0),
-            k("↵", "numpad_enter", 1.0),
+            k("Ent", "numpad_enter", 1.0),
         ]),
         ("bottom", vec![
             k("Ctrl", "lctrl", 1.25), k("Fn", "fn", 1.0), k("Win", "lwin", 1.25),
@@ -254,13 +254,13 @@ pub fn keyboard_layout() -> &'static [(&'static str, Vec<LayoutKey>)] {
             k("Copilot", "copilot", 1.25),
             // No right Ctrl on this chassis — the arrow cluster is here.
             k("", "", 0.25),
-            k("▲", "up", 1.0),
+            k("Up", "up", 1.0),
             k("", "", 0.25),
             k("0", "numpad_0", 2.0), k(".", "numpad_dot", 1.0),
         ]),
         ("arrows", vec![
             k("", "", 13.75),
-            k("◄", "left", 1.0), k("▼", "down", 1.0), k("►", "right", 1.0),
+            k("Left", "left", 1.0), k("Down", "down", 1.0), k("Right", "right", 1.0),
         ]),
     ])
 }

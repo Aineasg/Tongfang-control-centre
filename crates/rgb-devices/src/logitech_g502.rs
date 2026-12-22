@@ -12,6 +12,8 @@
 //! Device: VID 0x046D, PID 0xC08B (G502 HERO)
 //! Interface: 1, Usage Page: 0xFF00
 
+mod hidpp;
+mod probe;
 use std::collections::HashMap;
 
 use hidapi::{HidApi, HidDevice};
@@ -63,6 +65,9 @@ const DEVICE_LED_BREATHING: u16 = 0x000A;
 // Brightness range
 const BRIGHTNESS_MIN: i32 = 1;
 const BRIGHTNESS_MAX: i32 = 100;
+
+/// Shown by a colour effect before any colour was chosen; black looks off.
+const UNCHOSEN_COLOR: (u8, u8, u8) = (255, 255, 255);
 
 // Speed range (multiplied by 100 internally)
 const SPEED_SLOWEST: i32 = 0xC8; // 200
@@ -170,186 +175,6 @@ impl LogitechG502 {
         }
     }
 
-    // ── HID++ low-level I/O (ported from LogitechProtocolCommon.cpp) ─────
-
-    fn make_long_fap(&self, feature_index: u8, feature_command: u8, data: &[u8]) -> [u8; LONG_MESSAGE_LEN] {
-        let mut buf = [0u8; LONG_MESSAGE_LEN];
-        buf[0] = LONG_MESSAGE;
-        buf[1] = self.device_index;
-        buf[2] = feature_index;
-        buf[3] = feature_command;
-        let n = data.len().min(16);
-        buf[4..4 + n].copy_from_slice(&data[..n]);
-        buf
-    }
-
-    fn send_fap_long(&self, feature_index: u8, feature_command: u8, data: &[u8]) -> Option<Vec<u8>> {
-        let dev = self.dev.as_ref()?;
-        let buf = self.make_long_fap(feature_index, feature_command, data);
-        if let Err(e) = dev.write(&buf) {
-            log::error!("HID++ I/O error: {e}");
-            return None;
-        }
-        let mut resp = [0u8; FAP_RESPONSE_LEN];
-        match dev.read_timeout(&mut resp, PROTOCOL_TIMEOUT_MS) {
-            Ok(n) if n > 0 => Some(resp[..n].to_vec()),
-            _ => None,
-        }
-    }
-
-    fn flush_read_queue(&self) {
-        let Some(dev) = &self.dev else { return };
-        let mut buf = [0u8; 64];
-        loop {
-            match dev.read_timeout(&mut buf, 10) {
-                Ok(n) if n > 0 => continue,
-                _ => break,
-            }
-        }
-    }
-
-    // ── Feature discovery (HID++ 2.0 root queries) ───────────────────────
-
-    /// Query the root feature (0x00) for a feature's index. Returns 0 if
-    /// the feature is not supported.
-    fn get_feature_index(&self, feature_page: u16) -> u8 {
-        let data = [(feature_page >> 8) as u8, feature_page as u8];
-        if let Some(resp) = self.send_fap_long(HIDPP_PAGE_ROOT_IDX, CMD_ROOT_GET_FEATURE, &data) {
-            if resp.len() >= 5 {
-                log::debug!("Feature page {feature_page:#06x} -> index {:#04x}", resp[4]);
-                return resp[4];
-            }
-        }
-        0
-    }
-
-    /// Get the device name and type via feature 0x0005.
-    fn get_device_name(&mut self) {
-        let name_feature_idx = self.get_feature_index(HIDPP_PAGE_DEVICE_NAME_TYPE);
-        if name_feature_idx == 0 {
-            log::warn!("Device name feature not supported");
-            return;
-        }
-
-        let Some(resp) = self.send_fap_long(name_feature_idx, CMD_DEVICE_NAME_TYPE_GET_COUNT, &[]) else { return };
-        if resp.len() < 5 {
-            return;
-        }
-        let name_length = resp[4] as usize;
-
-        self.device_name.clear();
-        let mut offset = 0usize;
-        while offset < name_length {
-            let Some(resp) =
-                self.send_fap_long(name_feature_idx, CMD_DEVICE_NAME_TYPE_GET_DEVICE_NAME, &[offset as u8])
-            else {
-                break;
-            };
-            let take = 16.min(name_length - offset);
-            if resp.len() < 4 + take {
-                break;
-            }
-            let chunk = &resp[4..4 + take];
-            self.device_name.push_str(&String::from_utf8_lossy(chunk));
-            offset += 16;
-        }
-
-        if let Some(resp) = self.send_fap_long(name_feature_idx, CMD_DEVICE_NAME_TYPE_GET_TYPE, &[]) {
-            if resp.len() >= 5 {
-                self.device_type_byte = resp[4];
-            }
-        }
-
-        if !self.device_name.is_empty() {
-            self.state.name = self.device_name.clone();
-        }
-        log::info!("G502 device name: '{}' type={}", self.device_name, self.device_type_byte);
-    }
-
-    /// Query the RGB Effects feature (0x8070) for LED count + info. Also
-    /// builds a mapping from mode values (`DEVICE_LED_ON` etc.) to effect
-    /// indices, which is what the device expects in `data[1]` of the
-    /// SET_EFFECT packet.
-    fn get_rgb_config(&mut self) {
-        if self.rgb_feature_index == 0 {
-            log::warn!("No RGB feature index — G502 may not support RGB");
-            return;
-        }
-
-        let Some(resp) = self.send_fap_long(self.rgb_feature_index, CMD_RGB_EFFECTS_GET_COUNT, &[]) else {
-            log::warn!("Failed to get RGB LED count");
-            return;
-        };
-        if resp.len() < 5 {
-            log::warn!("Failed to get RGB LED count");
-            return;
-        }
-        let led_count = resp[4];
-        log::info!("G502 has {led_count} RGB LED zone(s)");
-
-        self.leds.clear();
-        self.state.zones.clear();
-        self.mode_to_fx_index.clear();
-
-        for i in 0..led_count {
-            let Some(resp) = self.send_fap_long(self.rgb_feature_index, CMD_RGB_EFFECTS_GET_INFO, &[i]) else {
-                continue;
-            };
-            if resp.len() < 8 {
-                continue;
-            }
-            let location = ((resp[5] as u16) << 8) | resp[6] as u16;
-            let fx_count = resp[7];
-            let loc_name = LED_LOCATIONS.get(location as usize).copied().unwrap_or("Zone");
-
-            self.leds.insert(i, LedInfo { location, fx: Vec::new() });
-            self.state.zones.push(Zone::new(loc_name, 1));
-
-            for j in 0..fx_count {
-                let Some(fx_resp) = self.send_fap_long(self.rgb_feature_index, CMD_RGB_EFFECTS_GET_CONTROL, &[i, j])
-                else {
-                    continue;
-                };
-                if fx_resp.len() < 8 {
-                    continue;
-                }
-                let mode = ((fx_resp[6] as u16) << 8) | fx_resp[7] as u16;
-                if let Some(led) = self.leds.get_mut(&i) {
-                    led.fx.push(FxInfo { index: j, mode });
-                }
-                if i == 0 {
-                    self.mode_to_fx_index.insert(mode, j);
-                    log::debug!("Effect {j}: mode={mode:#06x}");
-                }
-            }
-        }
-
-        log::info!("G502 zones discovered: {:?}", self.state.zones.iter().map(|z| &z.name).collect::<Vec<_>>());
-        log::info!("G502 effect map: {:?}", self.mode_to_fx_index);
-    }
-
-    fn initialise_device(&mut self) {
-        self.flush_read_queue();
-        self.get_device_name();
-
-        for page in [HIDPP_PAGE_RGB_EFFECTS1, HIDPP_PAGE_RGB_EFFECTS2] {
-            let idx = self.get_feature_index(page);
-            if idx > 0 {
-                self.rgb_feature_index = idx;
-                self.feature_page = page;
-                log::info!("G502 RGB feature: page {page:#06x} index {idx:#04x}");
-                break;
-            }
-        }
-
-        if self.rgb_feature_index == 0 {
-            log::error!("G502 does not support RGB Effects feature!");
-            return;
-        }
-
-        self.get_rgb_config();
-    }
-
     // ── Public-ish helpers used by the RGBDevice impl ─────────────────────
 
     fn set_direct_mode(&self, direct: bool) {
@@ -371,15 +196,18 @@ impl LogitechG502 {
         let mut data = [0u8; 16];
         data[0] = zone_idx as u8;
         data[1] = fx_index; // Effect index (NOT mode value!)
-        data[2] = 0;
-        data[3] = 0;
-        data[4] = 0;
+        if mode.has_per_led_color {
+            let (r, g, b) = self.state.zone_colors.get(&zone_idx).copied().unwrap_or(UNCHOSEN_COLOR);
+            data[2] = r;
+            data[3] = g;
+            data[4] = b;
+        }
         data[12] = if self.feature_page != HIDPP_PAGE_RGB_EFFECTS1 { 0x01 } else { 0x00 };
 
         let speed_scaled = (speed * 100) as u16;
 
         match mode.value as u16 {
-            DEVICE_LED_ON => {} // Static — color is in data[2-4], already zeroed here.
+            DEVICE_LED_ON => {} // Static — the colour in data[2-4] is all it needs.
             DEVICE_LED_SPECTRUM => {
                 data[7] = (speed_scaled >> 8) as u8;
                 data[8] = speed_scaled as u8;
@@ -463,10 +291,10 @@ impl RGBDevice for LogitechG502 {
             return false;
         }
         let Ok(api) = HidApi::new() else { return self.state.connected };
-        let found = api.device_list().any(|d| {
+        
+        api.device_list().any(|d| {
             d.vendor_id() == LOGITECH_VID && d.product_id() == G502_HERO_PID && d.usage_page() == LOGITECH_USAGE_PAGE
-        });
-        found
+        })
     }
 
     /// Set a specific zone to a static color. Sends a SET_EFFECT packet

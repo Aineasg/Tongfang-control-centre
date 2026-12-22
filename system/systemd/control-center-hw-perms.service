@@ -1,23 +1,19 @@
 # =============================================================================
 # control-center-hw-perms.service
 # =============================================================================
-# Makes /proc/acpi/call and /sys/kernel/debug/ec/ec0/io accessible to a normal
-# user, so control-center never needs sudo/root at runtime.
+# Gives the `hwctl` group /proc/acpi/call (read and write), the EC window
+# /sys/kernel/debug/ec/ec0/io (read only) and the sysfs files listed below, so
+# control-center never needs sudo at runtime. Create the group first:
+# see system/README.md.
 #
-# WHY THIS EXISTS (read this if `cargo run --example status` reports "ec_sys
-# module not loaded" even after `sudo modprobe ec_sys write_support=1`):
+# WHY THE DEBUGFS LINES: /sys/kernel/debug is root-only by default, and a
+# program that may not enter it cannot even see that ec0/io exists, so the
+# error reads "module not loaded" although it is.
 #
-#   /sys/kernel/debug (debugfs) is root-only-traversable by default on most
-#   distros. A non-root process can't even *see* that ec0/io exists, let
-#   alone read it — `std::path::Path::exists()` silently returns `false` on
-#   a permission-denied stat(), so the resulting error message ("module not
-#   loaded") is misleading. The module IS loaded; the file just isn't
-#   reachable yet. This service fixes that after every boot.
-#
-# This is the same deliberate security trade-off the original Python project
-# made: on a single-user laptop, letting the controller run without root
-# outweighs the small risk of any local process being able to issue ACPI
-# calls / read EC state.
+# THE RISK, plainly: acpi_call runs any firmware method, including ones that
+# write memory and the EC. Every program run by a member of `hwctl` can
+# therefore do what root could do to the firmware. That is the price of running
+# without root on a single-user laptop; disable this unit if it is too high.
 #
 # INSTALL:
 #   sudo cp system/systemd/control-center-hw-perms.service /etc/systemd/system/
@@ -26,7 +22,7 @@
 #
 # VERIFY:
 #   ls -l /proc/acpi/call /sys/kernel/debug/ec/ec0/io
-#   # both should show crw-rw-rw- (or -rw-rw-rw- for ec0/io)
+#   # root:hwctl; rw-rw---- for acpi/call, rw-r----- for ec0/io
 #
 # DON'T WANT THIS? Disable it — the EC layer falls back to
 # `sudo tee /proc/acpi/call` for writes (you'll want passwordless sudo for
@@ -46,22 +42,20 @@
 [Unit]
 Description=Set non-root permissions on acpi_call + ec_sys for control-center
 After=systemd-modules-load.service
-ConditionPathExists=/proc/acpi/call
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
 
-# /proc/acpi/call: world-writable so acpi_call writes don't need sudo.
-ExecStart=/bin/sh -c "chgrp hwctl /proc/acpi/call && chmod 0660 /proc/acpi/call"
+# Without acpi_call (module not built, lockdown kernel) the rest still applies.
+ExecStart=/bin/sh -c 'test -e /proc/acpi/call && chgrp hwctl /proc/acpi/call && chmod 0660 /proc/acpi/call || true'
 
-# debugfs is typically root-only-traversable (0700) by default — the parent
-# directories need +x for "others" too, not just the leaf file, or a
-# non-root process can't even stat() it (see WHY THIS EXISTS above).
-ExecStart=/bin/sh -c 'test -d /sys/kernel/debug && chgrp hwctl /sys/kernel/debug && chmod 0750 /sys/kernel/debug || true'
+# Every parent directory needs +x for the group. The debugfs root gets only
+# that (0710), so its contents cannot be listed.
+ExecStart=/bin/sh -c 'test -d /sys/kernel/debug && chgrp hwctl /sys/kernel/debug && chmod 0710 /sys/kernel/debug || true'
 ExecStart=/bin/sh -c 'test -d /sys/kernel/debug/ec && chgrp hwctl /sys/kernel/debug/ec && chmod 0750 /sys/kernel/debug/ec || true'
 ExecStart=/bin/sh -c 'test -d /sys/kernel/debug/ec/ec0 && chgrp hwctl /sys/kernel/debug/ec/ec0 && chmod 0750 /sys/kernel/debug/ec/ec0 || true'
-ExecStart=/bin/sh -c 'test -f /sys/kernel/debug/ec/ec0/io && chgrp hwctl /sys/kernel/debug/ec/ec0/io && chmod 0660 /sys/kernel/debug/ec/ec0/io || true'
+ExecStart=/bin/sh -c 'test -f /sys/kernel/debug/ec/ec0/io && chgrp hwctl /sys/kernel/debug/ec/ec0/io && chmod 0640 /sys/kernel/debug/ec/ec0/io || true'
 
 # intel-rapl PL1 sysfs (glob, since the exact domain number can vary by CPU).
 ExecStart=/bin/sh -c 'for f in /sys/class/powercap/intel-rapl:*/constraint_0_power_limit_uw; do test -f "$f" && chgrp hwctl "$f" && chmod 0660 "$f"; done || true'
@@ -84,6 +78,11 @@ ExecStart=/bin/sh -c 'test -f /sys/module/snd_hda_intel/parameters/power_save &&
 # offline (not just frequency-capped) for extra power savings; without
 # this it logs a permission error per core and leaves them all online.
 ExecStart=/bin/sh -c 'for f in /sys/devices/system/cpu/cpu*/online; do test -f "$f" && chgrp hwctl "$f" && chmod 0660 "$f"; done || true'
+
+# Battery saver: energy preference, turbo, interrupt placement and device sleep.
+ExecStart=/bin/sh -c 'for f in /sys/devices/system/cpu/cpufreq/policy*/energy_performance_preference /sys/devices/system/cpu/intel_pstate/no_turbo; do test -f "$f" && chgrp hwctl "$f" && chmod 0660 "$f"; done || true'
+ExecStart=/bin/sh -c 'for f in /proc/irq/*/smp_affinity_list; do chgrp hwctl "$f" && chmod 0660 "$f"; done 2>/dev/null || true'
+ExecStart=/bin/sh -c 'for f in /sys/bus/pci/devices/*/power/control /sys/class/nvme/nvme*/device/power/control; do test -f "$f" && chgrp hwctl "$f" && chmod 0660 "$f"; done || true'
 
 [Install]
 WantedBy=multi-user.target

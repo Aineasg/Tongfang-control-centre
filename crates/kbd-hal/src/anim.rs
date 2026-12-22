@@ -16,7 +16,7 @@
 //!
 //! ## Purity
 //!
-//! `tick()` takes the elapsed time and returns a frame. It performs no I/O and
+//! `tick()` moves one frame on and returns it. It performs no I/O and
 //! opens nothing — the caller (the GUI's hardware worker) owns both the timing
 //! and the USB handle. That keeps this unit-testable without a keyboard
 //! attached, which matters because nobody can eyeball a regression in a
@@ -31,10 +31,18 @@
 //! physically have no LED.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
-use app_config::rgb::MAX_BRIGHTNESS;
+use app_config::rgb::scale_to_u8;
 
-/// One rendered frame: ITE matrix cell → colour, in the internal 0-50 range.
+/// Steps of one breath: about 4 seconds at speed 5, as timed on the keyboard.
+const BREATH_STEPS: f64 = 100.0;
+
+/// Every animation draws at this rate, about 30 a second. Speed changes how far
+/// each frame moves, so a slow animation stays smooth.
+pub const FRAME_INTERVAL: Duration = Duration::from_millis(33);
+
+/// One rendered frame: ITE matrix cell → colour, in the chip's full 0-255 range.
 pub type Frame = HashMap<(u8, u8), (u8, u8, u8)>;
 
 pub const NUM_ROWS: usize = 6;
@@ -75,35 +83,23 @@ impl Animation {
         Animation::ALL.into_iter().find(|a| a.name() == name)
     }
 
-    /// Seconds between frames at speed 5 (the middle of the GUI's 1-10
-    /// slider). Fire is deliberately slower than the rest: at 30fps the
-    /// cooling step eats the flame faster than it can climb six rows, and it
-    /// reads as noise rather than fire.
-    /// None of these may sit at the 25ms floor: `frame_interval` clamps there,
-    /// so a base interval at the floor makes the top half of the speed slider
-    /// do nothing at all. Breathe was 0.025 and had exactly that bug.
-    fn base_interval(self) -> f64 {
+    /// Seconds one animation step lasts at speed 5, the middle of the slider.
+    /// Fire is slower: faster than this it reads as noise rather than flame.
+    fn step_seconds(self) -> f64 {
         match self {
-            Animation::Fire => 0.060,
+            Animation::Fire => 0.070,
             Animation::RainbowFlow => 0.033,
             Animation::Breathe => 0.040,
             Animation::Aurora => 0.040,
         }
     }
 
-    /// Frame interval for a GUI speed of 1 (slowest) to 10 (fastest).
-    ///
-    /// Speed 5 is `base_interval`; the ends are 2.5× slower and ~2× faster.
-    /// Clamped at 25ms because a frame costs real USB time — see
-    /// `examples/frame_cost.rs`. Going below that starves command handling on
-    /// the worker thread and makes the whole UI feel laggy while an animation
-    /// runs.
-    pub fn frame_interval(self, speed: u8) -> f64 {
-        let speed = speed.clamp(1, 10) as f64;
-        // Halve the interval every 3 steps, scaled so speed 5 lands on 1.0x:
-        // speed 1 -> 2.5x, 5 -> ~1.0x, 10 -> ~0.31x.
-        let factor = 2.5 * (0.5f64).powf((speed - 1.0) / 3.0);
-        (self.base_interval() * factor).max(0.025)
+    /// Steps to advance per frame for a speed of 1 (slowest) to 10 (fastest).
+    /// Speed 1 is 2.5 times slower than speed 5; the pace doubles every 3 notches.
+    pub fn pace(self, speed: u8) -> f64 {
+        let speed = f64::from(speed.clamp(1, 10));
+        let slowdown = 2.5 * 0.5f64.powf((speed - 1.0) / 3.0);
+        FRAME_INTERVAL.as_secs_f64() / (self.step_seconds() * slowdown)
     }
 }
 
@@ -114,12 +110,18 @@ pub struct AnimationState {
     /// The colour the user picked, 0-50 per channel. Used by the animations
     /// that are *about* a colour; Fire and RainbowFlow define their own.
     color: (u8, u8, u8),
-    /// Frames rendered so far. Drives the periodic animations; `f64` because
-    /// at 40fps a `u32` of frames is fine but the phase maths wants float
-    /// anyway.
+    /// Steps taken so far, with fractions. Drives the periodic animations.
     t: f64,
     /// Fire's heat field, row-major, 0.0 (cold) to 1.0 (white hot).
     heat: Vec<f32>,
+    /// The step before `heat`; frames in between blend the two.
+    previous_heat: Vec<f32>,
+    /// How far between those two steps the fire is, 0.0 to 1.0.
+    fire_progress: f64,
+    /// The rainbow sweep travels left as drawn; this sends it right.
+    rightwards: bool,
+    /// The breathing animation stays faintly lit; the chip's effect goes black.
+    to_black: bool,
     /// Deterministic PRNG. A real RNG crate would be a new dependency for
     /// this one use, and reproducibility makes the tests meaningful.
     rng: u32,
@@ -132,9 +134,26 @@ impl AnimationState {
             color,
             t: 0.0,
             heat: vec![0.0; NUM_ROWS * NUM_COLS],
+            previous_heat: vec![0.0; NUM_ROWS * NUM_COLS],
+            fire_progress: 0.0,
+            rightwards: false,
+            to_black: false,
             // Any odd constant works; this one is arbitrary.
             rng: 0x2545_F491,
         }
+    }
+
+    pub fn travel_rightwards(&mut self) {
+        self.rightwards = true;
+    }
+
+    pub fn breathe_to_black(&mut self) {
+        self.to_black = true;
+    }
+
+    /// Whole breaths finished by the breathing animation.
+    pub fn breaths(&self) -> usize {
+        (self.t / BREATH_STEPS) as usize
     }
 
     pub fn kind(&self) -> Animation {
@@ -159,15 +178,22 @@ impl AnimationState {
         (self.next_rand() >> 8) as f32 / (1u32 << 24) as f32
     }
 
+    /// Passes over frames nobody will see. Only for the periodic animations;
+    /// fire has to be stepped to stay a flame.
+    pub fn skip(&mut self, frames: u32, speed: u8) {
+        self.t += self.kind.pace(speed) * f64::from(frames);
+    }
+
     /// Advance one frame and return the cells to light.
     ///
     /// Only cells present in `zone_to_rc` are emitted — writing to an unmapped
     /// cell would be a no-op at best, and the point of rendering per-key is to
     /// respect the real layout.
-    pub fn tick(&mut self) -> Frame {
-        self.t += 1.0;
+    pub fn tick(&mut self, speed: u8) -> Frame {
+        let pace = self.kind.pace(speed);
+        self.t += pace;
         match self.kind {
-            Animation::Fire => self.tick_fire(),
+            Animation::Fire => self.tick_fire(pace),
             Animation::RainbowFlow => self.tick_rainbow(),
             Animation::Breathe => self.tick_breathe(),
             Animation::Aurora => self.tick_aurora(),
@@ -181,39 +207,54 @@ impl AnimationState {
     // would burn out by row 2. The cooling below is scaled so the flame
     // reliably reaches the function row while still flickering.
 
-    fn tick_fire(&mut self) -> Frame {
-        // Bottom row is the fuel: kept hot, with enough jitter that the
-        // flame above it never settles into a static shape.
-        for col in 0..NUM_COLS {
-            let jitter = self.rand_f32();
-            self.heat[col] = 0.75 + jitter * 0.25;
+    fn tick_fire(&mut self, pace: f64) -> Frame {
+        self.fire_progress += pace;
+        while self.fire_progress >= 1.0 {
+            self.previous_heat.clone_from(&self.heat);
+            self.step_fire();
+            self.fire_progress -= 1.0;
         }
-
-        // Propagate upward. Each cell takes heat from the row below with a
-        // random horizontal shift, which is what produces the licking motion
-        // — a straight vertical copy just looks like six static bars.
-        for row in 1..NUM_ROWS {
-            for col in 0..NUM_COLS {
-                let drift = (self.next_rand() % 3) as i32 - 1; // -1, 0, or +1
-                let src_col = (col as i32 + drift).clamp(0, NUM_COLS as i32 - 1) as usize;
-                let below = self.heat[(row - 1) * NUM_COLS + src_col];
-                let cooling = 0.08 + self.rand_f32() * 0.16;
-                self.heat[row * NUM_COLS + col] = (below - cooling).max(0.0);
-            }
-        }
-
+        let blend = self.fire_progress as f32;
         let mut frame = Frame::new();
         for (&(row, col), _) in Self::mapped_cells() {
-            let h = self.heat[row as usize * NUM_COLS + col as usize];
-            frame.insert((row, col), fire_palette(h));
+            let cell = row as usize * NUM_COLS + col as usize;
+            let heat = self.previous_heat[cell] + (self.heat[cell] - self.previous_heat[cell]) * blend;
+            frame.insert((row, col), fire_palette(heat));
         }
         frame
+    }
+
+    fn step_fire(&mut self) {
+        // The bottom row is the fuel. Each column drifts towards a new random
+        // heat, mostly low with a few hot spots, so tongues rise and fall
+        // instead of the whole row sparkling.
+        for col in 0..NUM_COLS {
+            let spot = self.rand_f32();
+            let target = 0.55 + 0.75 * spot * spot;
+            self.heat[col] += (target - self.heat[col]) * 0.55;
+        }
+
+        // Each cell takes heat from the row below, sometimes from one column
+        // aside (the licking motion), softened by its neighbours.
+        for row in (1..NUM_ROWS).rev() {
+            for col in 0..NUM_COLS {
+                let drift = (self.next_rand() % 3) as i32 - 1; // -1, 0, or +1
+                let source = (col as i32 + drift).clamp(0, NUM_COLS as i32 - 1) as usize;
+                let below = (row - 1) * NUM_COLS;
+                let left = self.heat[below + source.saturating_sub(1)];
+                let right = self.heat[below + (source + 1).min(NUM_COLS - 1)];
+                let rising = 0.7 * self.heat[below + source] + 0.15 * (left + right);
+                let draught = self.rand_f32();
+                let cooling = 0.03 + 0.3 * draught * draught;
+                self.heat[row * NUM_COLS + col] = (rising - cooling).max(0.0);
+            }
+        }
     }
 
     // ── Rainbow flow ─────────────────────────────────────────────────────
 
     fn tick_rainbow(&mut self) -> Frame {
-        let phase = self.t * 0.012;
+        let phase = if self.rightwards { -self.t * 0.012 } else { self.t * 0.012 };
         let mut frame = Frame::new();
         for (&(row, col), _) in Self::mapped_cells() {
             // Diagonal sweep: the row term tilts the bands so they travel
@@ -230,13 +271,13 @@ impl AnimationState {
         // Sine, offset so it never reaches full black — a keyboard that goes
         // completely dark on every cycle reads as broken rather than breathing.
         //
-        // 0.010 per frame = a 100-frame cycle, so ~4s per breath at the 40ms
-        // base interval. This was 0.03 (a 33-frame cycle, under a second),
-        // which is panting, not breathing.
-        let phase = self.t * 0.010;
-        let level = 0.12 + 0.88 * (0.5 - 0.5 * (phase * std::f64::consts::TAU).cos());
+        // 0.0 to 1.0 over the breath.
+        let phase = (self.t % BREATH_STEPS) / BREATH_STEPS;
+        let faintest = if self.to_black { 0.0 } else { 0.12 };
+        let level = faintest + (1.0 - faintest) * (0.5 - 0.5 * (phase * std::f64::consts::TAU).cos());
         let (r, g, b) = self.color;
-        let scale = |v: u8| (v as f64 * level).round() as u8;
+        // The picked colour is 0-50; the frame is 0-255.
+        let scale = |v: u8| (f64::from(scale_to_u8(v)) * level).round() as u8;
         let lit = (scale(r), scale(g), scale(b));
 
         let mut frame = Frame::new();
@@ -278,40 +319,33 @@ impl AnimationState {
     }
 }
 
-/// Heat (0.0-1.0) → the internal 0-50 colour range, along a black → red →
+/// Heat (0.0-1.0) → 0-255 colour, along a black → red →
 /// orange → yellow → white ramp. Anything below the first stop stays off, so
 /// the flame has a dark edge instead of a permanent dim glow across the board.
 fn fire_palette(h: f32) -> (u8, u8, u8) {
-    const M: f32 = MAX_BRIGHTNESS as f32;
+    const M: f32 = 255.0;
     let h = h.clamp(0.0, 1.0);
     if h < 0.15 {
         return (0, 0, 0);
     }
     // Normalised position along the lit part of the ramp.
     let t = (h - 0.15) / 0.85;
-    let (r, g, b) = if t < 0.4 {
-        // Dark red → red.
-        let k = t / 0.4;
-        (0.35 + 0.65 * k, 0.0, 0.0)
+    let (r, g) = if t < 0.4 {
+        // Black → red, so the flame's edge fades instead of popping.
+        (t / 0.4, 0.0)
     } else if t < 0.7 {
         // Red → orange.
-        let k = (t - 0.4) / 0.3;
-        (1.0, 0.45 * k, 0.0)
-    } else if t < 0.9 {
-        // Orange → yellow.
-        let k = (t - 0.7) / 0.2;
-        (1.0, 0.45 + 0.55 * k, 0.0)
+        (1.0, 0.4 * (t - 0.4) / 0.3)
     } else {
-        // Yellow → white, only at the very hottest.
-        let k = (t - 0.9) / 0.1;
-        (1.0, 1.0, 0.85 * k)
+        // Orange → yellow at the hottest. No white: it reads as a flash.
+        (1.0, 0.4 + 0.45 * ((t - 0.7) / 0.3).min(1.0))
     };
-    ((r * M).round() as u8, (g * M).round() as u8, (b * M).round() as u8)
+    ((r * M).round() as u8, (g * M).round() as u8, 0)
 }
 
-/// HSV (all 0.0-1.0) → the internal 0-50 range.
+/// HSV (all 0.0-1.0) → 0-255 colour.
 fn hsv_to_hw(h: f64, s: f64, v: f64) -> (u8, u8, u8) {
-    const M: f64 = MAX_BRIGHTNESS as f64;
+    const M: f64 = 255.0;
     let h = h.rem_euclid(1.0) * 6.0;
     let i = h.floor() as i32;
     let f = h - i as f64;
@@ -330,128 +364,4 @@ fn hsv_to_hw(h: f64, s: f64, v: f64) -> (u8, u8, u8) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn mapped_count() -> usize {
-        app_config::keyboard::zone_to_rc().len()
-    }
-
-    #[test]
-    fn every_animation_emits_only_mapped_cells_in_range() {
-        let valid: Vec<(u8, u8)> = app_config::keyboard::zone_to_rc().values().copied().collect();
-        for kind in Animation::ALL {
-            let mut state = AnimationState::new(kind, (50, 20, 0));
-            for _ in 0..50 {
-                let frame = state.tick();
-                assert_eq!(frame.len(), mapped_count(), "{kind:?} emitted the wrong cell count");
-                for (rc, (r, g, b)) in &frame {
-                    assert!(valid.contains(rc), "{kind:?} lit unmapped cell {rc:?}");
-                    assert!(
-                        *r <= MAX_BRIGHTNESS && *g <= MAX_BRIGHTNESS && *b <= MAX_BRIGHTNESS,
-                        "{kind:?} produced out-of-range colour ({r},{g},{b})"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn fire_burns_hotter_at_the_bottom() {
-        let mut state = AnimationState::new(Animation::Fire, (0, 0, 0));
-        // Let the flame establish itself before sampling.
-        for _ in 0..60 {
-            state.tick();
-        }
-        let frame = state.tick();
-
-        let row_brightness = |want: u8| -> u32 {
-            frame
-                .iter()
-                .filter(|((row, _), _)| *row == want)
-                .map(|(_, (r, g, b))| *r as u32 + *g as u32 + *b as u32)
-                .sum()
-        };
-        // Row 0 is the space-bar row and the fuel source; row 5 is the
-        // function row. Fire rises, so the bottom must stay hotter.
-        assert!(
-            row_brightness(0) > row_brightness(5),
-            "fire is upside down: bottom={} top={}",
-            row_brightness(0),
-            row_brightness(5)
-        );
-    }
-
-    #[test]
-    fn fire_actually_reaches_the_top_row() {
-        // The failure this guards: cooling tuned for Doom's 100+ row buffer
-        // burns out after two rows on a 6-row grid, and the top half of the
-        // keyboard just stays dark.
-        let mut state = AnimationState::new(Animation::Fire, (0, 0, 0));
-        let mut top_lit = 0;
-        for _ in 0..200 {
-            let frame = state.tick();
-            top_lit += frame
-                .iter()
-                .filter(|((row, _), (r, g, b))| *row == 5 && (*r > 0 || *g > 0 || *b > 0))
-                .count();
-        }
-        assert!(top_lit > 0, "flame never reached row 5 in 200 frames");
-    }
-
-    #[test]
-    fn breathe_uses_the_chosen_colour_and_never_fully_blacks_out() {
-        let mut state = AnimationState::new(Animation::Breathe, (50, 0, 50));
-        let mut saw_lit = false;
-        for _ in 0..400 {
-            let frame = state.tick();
-            let (r, g, b) = *frame.values().next().unwrap();
-            // Purple in, purple out — green is never introduced.
-            assert_eq!(g, 0, "breathe invented a green channel");
-            assert_eq!(r, b, "breathe skewed the chosen hue");
-            if r > 0 {
-                saw_lit = true;
-            }
-        }
-        assert!(saw_lit, "breathe never lit up");
-    }
-
-    #[test]
-    fn speed_slider_maps_to_sane_intervals() {
-        for kind in Animation::ALL {
-            let slow = kind.frame_interval(1);
-            let mid = kind.frame_interval(5);
-            let fast = kind.frame_interval(10);
-            assert!(slow > mid && mid > fast, "{kind:?} speed ordering is wrong");
-            // Speed 5 is the documented base rate — the curve used to be
-            // scaled so that the middle of the slider ran 1.35x slow.
-            assert!(
-                (mid - kind.base_interval()).abs() < 0.002,
-                "{kind:?} speed 5 is {mid:.4}s, expected the base {:.4}s",
-                kind.base_interval()
-            );
-            // Never faster than one frame per 25ms — see the doc comment on
-            // frame_interval for why that floor exists.
-            assert!(fast >= 0.025, "{kind:?} at speed 10 would starve the worker");
-            // A base interval at the floor silently disables the top half of
-            // the slider, which is how Breathe shipped broken the first time.
-            assert!(
-                kind.base_interval() > 0.025,
-                "{kind:?} sits on the clamp — its speed slider would do nothing"
-            );
-            // Out-of-range input must clamp, not produce nonsense.
-            assert_eq!(kind.frame_interval(0), slow);
-            assert_eq!(kind.frame_interval(200), fast);
-        }
-    }
-
-    #[test]
-    fn a_thousand_ticks_never_panic() {
-        for kind in Animation::ALL {
-            let mut state = AnimationState::new(kind, (50, 50, 50));
-            for _ in 0..1000 {
-                state.tick();
-            }
-        }
-    }
-}
+mod tests;

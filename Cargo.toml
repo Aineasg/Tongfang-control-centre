@@ -2,28 +2,27 @@
 resolver = "2"
 members = [
     "crates/app-config",
+    "crates/store",
     "crates/ec-hal",
-    "crates/power-hal",
     "crates/gpu-hal",
     "crates/kbd-hal",
     "crates/rgb-devices",
     "crates/battery-hal",
     "crates/profiles",
     "crates/app-core",
-    "crates/gui",
-    "crates/cli",
+    "crates/control-center",
 ]
 
 [workspace.package]
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
+rust-version = "1.100"
 license = "GPL-2.0-only"
 authors = ["Aineasg"]
 
 # Shared dependency versions — every crate pulls from here so we don't get
 # duplicate-but-different versions of the same dep across the workspace.
 [workspace.dependencies]
-anyhow = "1"
 thiserror = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -37,15 +36,18 @@ rusb = "0.9"
 libc = "0.2"
 
 # GUI
-eframe = "0.35"
+# Only the lighter "glow" renderer, to keep builds and the program small.
+eframe = { version = "0.35", default-features = false, features = ["glow", "wayland", "default_fonts"] }
+
+# File and line numbers in crash reports, without the bulk of full debug info.
+[profile.dev]
+debug = "line-tables-only"
 
 [profile.release]
 opt-level = 3
-# "thin", not fat (`true`): fat LTO over the full eframe/wgpu/naga/zbus crate
-# graph SIGSEGVs rustc 1.98 (Arch `rust 1:1.98.0-1.1`) during LLVM codegen —
-# `RUST_MIN_STACK` doesn't help, it's an LLVM crash, not a stack overflow.
-# Thin LTO builds cleanly and keeps nearly all the cross-crate inlining that
-# matters for a desktop GUI binary.
+# "thin", not fat (`true`): fat LTO crashed rustc 1.98 on the window's crates.
 lto = "thin"
 codegen-units = 1
-panic = "unwind"   # keep unwind so the GUI layer can catch hardware-IO errors cleanly
+strip = true
+# Never "abort": a panic has to be caught so the fans are not left as they are.
+panic = "unwind"

@@ -2,8 +2,10 @@
 name = "kbd-hal"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 
 [dependencies]
+store = { path = "../store" }
 app-config = { path = "../app-config" }
 rusb.workspace = true
 log.workspace = true

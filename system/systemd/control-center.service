@@ -1,0 +1,26 @@
+[Unit]
+Description=Control Centre service: fans, power modes, keyboard light and hotkeys
+# Full reasoning: crates/control-center/src/service/mod.rs
+After=graphical-session.target power-profiles-daemon.service
+Wants=power-profiles-daemon.service
+# The unit this one replaces: two would fight over the mode button.
+Conflicts=control-center-power-profile-sync.service
+
+[Service]
+Type=simple
+# Wait for a logged-in seat. With linger on, the user manager (and this unit)
+# starts at boot, before anyone logs in, and polkit only lets an active
+# session switch power-profiles-daemon. graphical-session.target is not
+# reliable under every compositor, so hold the start until loginctl reports an
+# active session. Returns at once when one already exists.
+# No condition on the EC: without it the keyboard lighting still works.
+ExecStartPre=/bin/sh -c 'until [ "$(loginctl show-user %u -p State --value)" = active ]; do sleep 2; done'
+TimeoutStartSec=infinity
+# An installed copy, so `cargo clean` cannot break the unit.
+# Install and update with system/install-service.sh.
+ExecStart=%h/.local/bin/control-center daemon
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

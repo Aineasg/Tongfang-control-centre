@@ -8,14 +8,14 @@ The Windows app is organised as 6 sections. Status is against what
 
 | Windows section | Item | Linux status |
 |---|---|---|
-| **Performance** | Office / Balance / Turbo mode | ✅ done (EC `0x0751`) |
-| | Turbo → Quiet vs Extreme sub-mode | ❌ no equivalent found yet |
+| **Performance** | Office / Gaming / Turbo mode | ✅ vendor's recorded writes |
+| | Turbo → Quiet vs Extreme sub-mode | ❌ not recorded |
 | | GPU Overclocking toggle | ❌ |
-| | Custom Mode + named profiles | 🟡 `profiles` crate saves RGB state only, not perf |
-| | SPC: CPU temp limit, PL1/PL2/PL4 sliders | 🟡 PL1/2/4 exist behind "Apply limits"; no temp limit; see EC-corruption gap |
-| | SPC: CPU Advanced Performance Menu, Super Performance Switch | ❌ — likely the OC-mailbox path, see `BIOS_OC_MAILBOX.md` |
-| | SPC: GPU core / memory clock offset | ❌ (`gpu-hal` is read-only; NVML supports offsets) |
-| | SPC: fan switch speed, Fan Boost, per-fan CPU/GPU curve editor | ❌ — the missing piece that would give `0xA0` "Custom" meaning |
+| | Custom Mode | ✅ one saved setup (no named profiles) |
+| | SPC: CPU temp limit, PL1/PL2/PL4 sliders | 🟡 PL1/2/4; no temperature limit |
+| | SPC: CPU Advanced Performance Menu | ✅ `tools/oc_menu.py` |
+| | SPC: GPU core / memory clock offset | ❌ (`gpu-hal` is read-only) |
+| | SPC: fan switch speed, Fan Boost, per-fan CPU/GPU curve editor | 🟡 boost and curves; switch speed not offered |
 | **Light Settings** | Per-key colour (User Mode) | ✅ done, incl. real colour read-back |
 | | 13 built-in effects, brightness, speed, direction | ✅ 9 effects confirmed working |
 | | Idle timer (auto light-off) | ❌ |
@@ -44,7 +44,8 @@ work:
 2. **Blocked on the open EC investigation** — the fan-curve editor and per-fan
    control. These need the fan RPM/duty offsets nailed down with
    `ec_snapshot`/`ec_diff` first; guessing is what produced the suspect
-   `0x08/0x09` addresses in the first place.
+   `0x08/0x09` addresses in the first place. (2026-12-19: RPM is solved,
+   window `0x64/0x65` and `0x6C/0x6D`; fan-table activation is still unknown.)
 3. **A genuinely new capability surface** — the CPU items under "SPC Settings"
    map onto the Intel OC mailbox the BIOS documents (`MSR 0x150`), and GPU
    clock offsets map onto NVML. Neither goes through the EC at all. See

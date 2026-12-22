@@ -27,6 +27,7 @@ use std::path::PathBuf;
 use kbd_hal::KeyboardController;
 use rgb_devices::{DeviceSnapshot, RGBDevice};
 use serde::{Deserialize, Serialize};
+use store::Db;
 
 const STATE_FILE: &str = "/tmp/kbd-rgb-state.json";
 
@@ -69,6 +70,7 @@ impl DeviceSnapshotJson {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ProfileState {
+    #[serde(default)]
     pub keyboard: HashMap<String, [u8; 3]>,
     #[serde(default)]
     pub redragon: Option<DeviceSnapshotJson>,
@@ -80,34 +82,20 @@ pub struct ProfileState {
     pub colors: Option<HashMap<String, [u8; 3]>>,
 }
 
-// ── Profile directory ─────────────────────────────────────────────────────
+// ── Profile list ──────────────────────────────────────────────────────────
 
-pub fn ensure_profiles_dir() -> std::io::Result<()> {
-    fs::create_dir_all(app_config::rgb::profiles_dir())
-}
+/// Profiles are saved in the database under this prefix.
+const PREFIX: &str = "profile/";
 
 /// Return saved profile names, sorted, or `[]` if none exist yet.
 pub fn list_profiles() -> Vec<String> {
-    if ensure_profiles_dir().is_err() {
-        return Vec::new();
+    match Db::standard().names(PREFIX) {
+        Ok(names) => names.iter().filter_map(|name| name.strip_prefix(PREFIX)).map(str::to_string).collect(),
+        Err(error) => {
+            log::warn!("cannot list the profiles: {error}");
+            Vec::new()
+        }
     }
-    let dir = app_config::rgb::profiles_dir();
-    let Ok(entries) = fs::read_dir(&dir) else {
-        return Vec::new();
-    };
-    let mut names: Vec<String> = entries
-        .flatten()
-        .filter_map(|e| {
-            let path = e.path();
-            if path.extension().and_then(|s| s.to_str()) == Some("json") {
-                path.file_stem().map(|s| s.to_string_lossy().to_string())
-            } else {
-                None
-            }
-        })
-        .collect();
-    names.sort();
-    names
 }
 
 // ── Collect / apply state across all devices ──────────────────────────────
@@ -153,61 +141,51 @@ pub fn apply_state(
         }
     }
 
-    if let Some(device) = redragon {
-        if let Some(snap) = &state.redragon {
+    if let Some(device) = redragon
+        && let Some(snap) = &state.redragon {
             if device.state().connected {
                 device.restore(&snap.to_snapshot());
             } else {
                 log::info!("Skipping 'redragon' profile data — device not connected");
             }
         }
-    }
 
-    if let Some(device) = logitech {
-        if let Some(snap) = &state.logitech {
+    if let Some(device) = logitech
+        && let Some(snap) = &state.logitech {
             if device.state().connected {
                 device.restore(&snap.to_snapshot());
             } else {
                 log::info!("Skipping 'logitech' profile data — device not connected");
             }
         }
-    }
 }
 
 // ── Named profiles (save/load via the Profile bar) ────────────────────────
 
-/// Validate a user-supplied profile name before it becomes a file name.
-/// Names come straight from a GUI text field, so anything that could escape
-/// the profiles directory (`../x`, `a/b`) or hide the file (leading dot) is
-/// rejected rather than silently written somewhere surprising.
-fn profile_file_name(name: &str) -> Option<String> {
+/// Names come straight from a GUI text field, so only plain ones are taken.
+fn profile_key(name: &str) -> Option<String> {
     let name = name.trim();
     if name.is_empty() || name.starts_with('.') || name.contains(['/', '\\', '\0']) {
         log::error!("Invalid profile name: {name:?}");
         return None;
     }
-    Some(format!("{name}.json"))
+    Some(format!("{PREFIX}{name}"))
 }
 
-/// Write a named profile. Returns the path on success.
+/// Write a named profile. Returns the database path on success.
 pub fn save_profile(name: &str, state: &ProfileState) -> Option<PathBuf> {
-    if ensure_profiles_dir().is_err() {
-        return None;
-    }
-    let path = app_config::rgb::profiles_dir().join(profile_file_name(name)?);
-    match serde_json::to_string_pretty(state) {
-        Ok(json) => match fs::write(&path, json) {
-            Ok(()) => {
-                log::info!("Profile saved: {}", path.display());
-                Some(path)
-            }
-            Err(e) => {
-                log::error!("Failed to save profile '{name}': {e}");
-                None
-            }
-        },
+    let key = profile_key(name)?;
+    let db = Db::standard();
+    let written = serde_json::to_string_pretty(state)
+        .map_err(std::io::Error::from)
+        .and_then(|json| db.write(&key, &json));
+    match written {
+        Ok(()) => {
+            log::info!("Profile saved: {name}");
+            Some(db.path().to_path_buf())
+        }
         Err(e) => {
-            log::error!("Failed to serialize profile '{name}': {e}");
+            log::error!("Failed to save profile '{name}': {e}");
             None
         }
     }
@@ -215,21 +193,21 @@ pub fn save_profile(name: &str, state: &ProfileState) -> Option<PathBuf> {
 
 /// Read a named profile. Returns `None` if missing or unreadable.
 pub fn load_profile(name: &str) -> Option<ProfileState> {
-    let path = app_config::rgb::profiles_dir().join(profile_file_name(name)?);
-    if !path.exists() {
-        log::error!("Profile not found: {}", path.display());
-        return None;
-    }
-    match fs::read_to_string(&path) {
-        Ok(text) => match serde_json::from_str(&text) {
-            Ok(state) => Some(state),
-            Err(e) => {
-                log::error!("Failed to parse profile '{name}': {e}");
-                None
-            }
-        },
+    let text = match Db::standard().read(&profile_key(name)?) {
+        Ok(Some(text)) => text,
+        Ok(None) => {
+            log::error!("Profile not found: {name}");
+            return None;
+        }
         Err(e) => {
             log::error!("Failed to read profile '{name}': {e}");
+            return None;
+        }
+    };
+    match serde_json::from_str(&text) {
+        Ok(state) => Some(state),
+        Err(e) => {
+            log::error!("Failed to parse profile '{name}': {e}");
             None
         }
     }
@@ -264,12 +242,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn profile_names_cannot_escape_the_directory() {
-        assert!(profile_file_name("../evil").is_none());
-        assert!(profile_file_name("a/b").is_none());
-        assert!(profile_file_name("a\\b").is_none());
-        assert!(profile_file_name(".hidden").is_none());
-        assert!(profile_file_name("   ").is_none());
-        assert_eq!(profile_file_name(" gaming "), Some("gaming.json".into()));
+    fn an_old_file_with_only_colours_still_loads() {
+        let state: ProfileState = serde_json::from_str(r#"{"colors":{"0":[1,2,3]}}"#).unwrap();
+        assert_eq!(state.colors.map(|colors| colors["0"]), Some([1, 2, 3]));
+    }
+
+    #[test]
+    fn only_plain_profile_names_are_taken() {
+        assert!(profile_key("../evil").is_none());
+        assert!(profile_key("a/b").is_none());
+        assert!(profile_key("a\\b").is_none());
+        assert!(profile_key(".hidden").is_none());
+        assert!(profile_key("   ").is_none());
+        assert_eq!(profile_key(" gaming "), Some("profile/gaming".into()));
     }
 }

@@ -2,14 +2,13 @@
 name = "ec-hal"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 
 [dependencies]
+store = { path = "../store" }
 app-config = { path = "../app-config" }
 thiserror.workspace = true
 log.workspace = true
 libc.workspace = true
-
-[dev-dependencies]
-# Examples only (ec-hal itself just emits `log::` calls; something has to
-# register a backend for `fan_watchdog` to be useful under a systemd timer).
-env_logger.workspace = true
+serde_json.workspace = true
+serde.workspace = true

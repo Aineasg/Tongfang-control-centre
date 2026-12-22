@@ -11,6 +11,7 @@
 //! Device: VID 0x320F, PID 0x5000 (Redragon K552 V2)
 //! Interface: 1, Usage Page: 0xFF1C
 
+mod packets;
 use std::ffi::CString;
 use std::fs;
 
@@ -31,6 +32,14 @@ const COMMAND_SET_PARAMETER: u8 = 0x06;
 const COMMAND_WRITE_CUSTOM_COLOR_DATA: u8 = 0x11;
 
 const PARAMETER_MODE: u8 = 0x00;
+
+/// Shown by a colour effect before any colour was chosen; black looks off.
+const UNCHOSEN_COLOR: (u8, u8, u8) = (255, 255, 255);
+
+/// 0-100 to the keyboard's 0-4. Anything above 0 stays lit.
+fn hardware_brightness(percent: i32) -> u8 {
+    percent.clamp(0, 100).unsigned_abs().div_ceil(25) as u8
+}
 
 const MODE_WAVE_SHORT: u8 = 0x01;
 const MODE_WAVE_LONG: u8 = 0x02;
@@ -102,69 +111,6 @@ impl EvisionK552 {
         ];
 
         Self { state, dev: None }
-    }
-
-    // ── Protocol: low-level packet sending (ported from C++) ─────────────
-
-    /// Checksum = sum of bytes `[3..64]`, stored little-endian at `[1..3]`.
-    fn compute_checksum(buf: &mut [u8; 64]) {
-        let checksum: u32 = buf[3..64].iter().map(|&b| b as u32).sum();
-        buf[1] = (checksum & 0xFF) as u8;
-        buf[2] = ((checksum >> 8) & 0xFF) as u8;
-    }
-
-    fn send_packet(&self, buf: &[u8; 64]) {
-        let Some(dev) = &self.dev else { return };
-        if let Err(e) = dev.write(buf) {
-            log::error!("Evision HID write error: {e}");
-            return;
-        }
-        let mut resp = [0u8; 64];
-        if let Err(e) = dev.read_timeout(&mut resp, 300) {
-            log::debug!("Evision HID read (response) error: {e}");
-        }
-    }
-
-    /// Send the Begin packet (command 0x01). No checksum needed.
-    fn send_begin(&self) {
-        let mut buf = [0u8; 64];
-        buf[0] = 0x04;
-        buf[1] = COMMAND_BEGIN;
-        buf[3] = COMMAND_BEGIN;
-        self.send_packet(&buf);
-    }
-
-    /// Send the End packet (command 0x02). No checksum needed.
-    fn send_end(&self) {
-        let mut buf = [0u8; 64];
-        buf[0] = 0x04;
-        buf[1] = COMMAND_END;
-        buf[3] = COMMAND_END;
-        self.send_packet(&buf);
-    }
-
-    /// Send a Set Parameter packet (command 0x06).
-    fn send_parameter(&self, parameter: u8, param_data: &[u8]) {
-        let mut buf = [0u8; 64];
-        buf[0] = 0x04;
-        buf[3] = COMMAND_SET_PARAMETER;
-        buf[4] = param_data.len() as u8;
-        buf[5] = parameter;
-        let end = (8 + param_data.len()).min(64);
-        buf[8..end].copy_from_slice(&param_data[..end - 8]);
-        Self::compute_checksum(&mut buf);
-        self.send_packet(&buf);
-    }
-
-    /// Send the full mode + parameters packet (8 bytes of param data).
-    #[allow(clippy::too_many_arguments)]
-    fn send_mode_ex(&self, mode: u8, brightness: u8, speed: u8, direction: u8, random_flag: u8, r: u8, g: u8, b: u8) {
-        self.send_parameter(0, &[mode, brightness, speed, direction, random_flag, r, g, b]);
-    }
-
-    #[allow(dead_code)]
-    fn send_mode(&self, mode: u8) {
-        self.send_parameter(PARAMETER_MODE, &[mode]);
     }
 }
 
@@ -295,12 +241,7 @@ impl RGBDevice for EvisionK552 {
         if self.dev.is_none() {
             return;
         }
-        // Map 0-100 -> 0-4 hardware brightness range; default to highest
-        // if brightness hasn't been set (mirrors `if brightness == 0: brightness = 4`).
-        let mut brightness = ((self.state.brightness / 25) as u8).min(4);
-        if brightness == 0 {
-            brightness = 4;
-        }
+        let brightness = hardware_brightness(self.state.brightness);
 
         self.send_begin();
         self.send_mode_ex(MODE_STATIC, brightness, 0, 0, 0, r, g, b);
@@ -322,16 +263,31 @@ impl RGBDevice for EvisionK552 {
         self.state.last_speed = speed;
 
         let mode = self.state.modes[mode_index].clone();
-        let hw_brightness = ((brightness / 25) as u8).min(4);
+        let hw_brightness = hardware_brightness(brightness);
         let hw_speed = 5u8.saturating_sub((speed / 20) as u8).min(5); // 0=fastest, 5=slowest
 
         self.send_begin();
-        self.send_mode_ex(mode.value as u8, hw_brightness, hw_speed, 0, 0, 0, 0, 0);
+        let (r, g, b) = if mode.has_per_led_color {
+            self.state.zone_colors.get(&0).copied().unwrap_or(UNCHOSEN_COLOR)
+        } else {
+            (0, 0, 0)
+        };
+        self.send_mode_ex(mode.value as u8, hw_brightness, hw_speed, 0, 0, r, g, b);
         self.send_end();
         log::info!("Evision mode: {} (hw={:#04x} speed={hw_speed} brightness={hw_brightness})", mode.name, mode.value);
     }
 
     fn set_brightness(&mut self, level: i32) {
         self.state.brightness = level.clamp(0, 100);
+    }
+}
+
+#[cfg(test)]
+mod brightness_tests {
+    use super::*;
+
+    #[test]
+    fn a_low_brightness_is_dim_and_not_full() {
+        assert_eq!([0, 10, 25, 26, 100].map(hardware_brightness), [0, 1, 1, 2, 4]);
     }
 }

@@ -11,13 +11,15 @@
 //! enum). This was written against the nvml-wrapper 0.10.x API from public
 //! docs and builds clean against the version pinned in Cargo.lock.
 
+pub mod lact;
+
 use std::process::Command;
 
 use app_config::settings::GpuTempSource;
 use nvml_wrapper::enum_wrappers::device::TemperatureSensor;
 use nvml_wrapper::Nvml;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct GpuInfo {
     pub temp: u32,
     pub utilization: u32,
@@ -27,28 +29,32 @@ pub struct GpuInfo {
 }
 
 pub struct GpuReader {
-    nvml: Option<Nvml>,
+    /// Whether NVML loads. No session is kept: an open one holds the GPU awake.
+    nvml_works: bool,
     nvidia_smi_available: Option<bool>,
     source: GpuTempSource,
 }
 
 impl GpuReader {
     pub fn new(source: GpuTempSource) -> Self {
-        let nvml = match source {
-            GpuTempSource::Auto | GpuTempSource::Nvml => match Nvml::init() {
-                Ok(n) => {
-                    log::info!("NVML initialized successfully");
-                    Some(n)
-                }
-                Err(e) => {
-                    log::info!("NVML not available — will use nvidia-smi fallback: {e}");
-                    None
-                }
-            },
-            _ => None,
-        };
+        // Not tried here: starting NVML wakes a sleeping GPU.
+        let nvml_works = matches!(source, GpuTempSource::Auto | GpuTempSource::Nvml);
+        Self { nvml_works, nvidia_smi_available: None, source }
+    }
 
-        Self { nvml, nvidia_smi_available: None, source }
+    /// A session for one reading; dropping it lets the GPU sleep again.
+    fn open_nvml(&mut self) -> Option<Nvml> {
+        if !self.nvml_works {
+            return None;
+        }
+        match Nvml::init() {
+            Ok(nvml) => Some(nvml),
+            Err(e) => {
+                log::info!("NVML not available — will use nvidia-smi fallback: {e}");
+                self.nvml_works = false;
+                None
+            }
+        }
     }
 
     fn check_nvidia_smi(&mut self) -> bool {
@@ -66,12 +72,15 @@ impl GpuReader {
             return 0;
         }
 
-        if let Some(nvml) = &self.nvml {
-            if let Ok(device) = nvml.device_by_index(0) {
-                if let Ok(t) = device.temperature(TemperatureSensor::Gpu) {
+        if nvidia_gpu_runtime_suspended() {
+            return 0; // Don't wake a sleeping dGPU just to read its temperature.
+        }
+
+        if let Some(nvml) = self.open_nvml() {
+            if let Ok(device) = nvml.device_by_index(0)
+                && let Ok(t) = device.temperature(TemperatureSensor::Gpu) {
                     return t;
                 }
-            }
             log::debug!("NVML temperature read failed, falling back to nvidia-smi");
         }
 
@@ -79,16 +88,11 @@ impl GpuReader {
             return 0; // User explicitly disabled the fallback.
         }
 
-        if nvidia_gpu_runtime_suspended() {
-            return 0; // Don't wake a sleeping dGPU just to read its temperature.
-        }
-        if self.check_nvidia_smi() {
-            if let Some(row) = nvidia_smi_query(&["temperature.gpu"]) {
-                if let Some(v) = row.first().and_then(|s| s.parse::<u32>().ok()) {
+        if self.check_nvidia_smi()
+            && let Some(row) = nvidia_smi_query(&["temperature.gpu"])
+                && let Some(v) = row.first().and_then(|s| s.parse::<u32>().ok()) {
                     return v;
                 }
-            }
-        }
 
         0
     }
@@ -97,8 +101,13 @@ impl GpuReader {
     pub fn get_gpu_info(&mut self) -> GpuInfo {
         let mut info = GpuInfo { name: "Unknown".to_string(), ..Default::default() };
 
-        if let Some(nvml) = &self.nvml {
-            if let Ok(device) = nvml.device_by_index(0) {
+        // Any query, NVML included, wakes a sleeping GPU.
+        if nvidia_gpu_runtime_suspended() {
+            return info; // "Unknown" — the GUI already renders that as "dGPU off".
+        }
+
+        if let Some(nvml) = self.open_nvml()
+            && let Ok(device) = nvml.device_by_index(0) {
                 let temp = device.temperature(TemperatureSensor::Gpu).unwrap_or(0);
                 let name = device.name().unwrap_or_else(|_| "Unknown".to_string());
                 let util = device.utilization_rates().ok();
@@ -115,24 +124,17 @@ impl GpuReader {
                 }
                 return info;
             }
-        }
 
-        if nvidia_gpu_runtime_suspended() {
-            return info; // "Unknown" — the GUI already renders that as "dGPU off".
-        }
-        if self.check_nvidia_smi() {
-            if let Some(row) =
+        if self.check_nvidia_smi()
+            && let Some(row) =
                 nvidia_smi_query(&["temperature.gpu", "utilization.gpu", "memory.used", "memory.total", "name"])
-            {
-                if row.len() >= 5 {
+                && row.len() >= 5 {
                     info.temp = row[0].parse().unwrap_or(0);
                     info.utilization = row[1].parse().unwrap_or(0);
                     info.memory_used_mb = row[2].parse().unwrap_or(0);
                     info.memory_total_mb = row[3].parse().unwrap_or(0);
                     info.name = row[4].clone();
                 }
-            }
-        }
 
         info
     }

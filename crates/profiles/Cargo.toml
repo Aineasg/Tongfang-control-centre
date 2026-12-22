@@ -2,8 +2,10 @@
 name = "profiles"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 
 [dependencies]
+store = { path = "../store" }
 app-config = { path = "../app-config" }
 rgb-devices = { path = "../rgb-devices" }
 kbd-hal = { path = "../kbd-hal" }

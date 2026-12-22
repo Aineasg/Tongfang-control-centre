@@ -11,14 +11,19 @@ reports "permission denied" as `false`. Fix the permissions (the service hands
 the hardware files to an `hwctl` group, mode 0660):
 
 ```bash
-sudo groupadd -r hwctl && sudo usermod -aG hwctl "$USER"   # then log out and back in
+sudo groupadd -r hwctl && sudo usermod -aG hwctl "$USER"   # then reboot (with lingering on, logging out is not enough)
 sudo cp system/systemd/control-center-hw-perms.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now control-center-hw-perms.service
 
-ls -l /proc/acpi/call /sys/kernel/debug/ec/ec0/io   # both root:hwctl, rw-rw----
-cargo run -p app-core --example status              # works without sudo now
+ls -l /proc/acpi/call /sys/kernel/debug/ec/ec0/io   # both root:hwctl; rw-rw---- and rw-r-----
+cargo run --release -- status                       # works without sudo now
 ```
+
+## Untested laptop models
+The controller and firmware are only written on models listed in
+`crates/app-config/src/model.rs`. Anywhere else the app reads and lights the
+keyboard, nothing more. `tools/ec-try` does not check; do not run it there.
 
 ## Full install
 
@@ -30,14 +35,15 @@ sudo cp system/modprobe.d/ec_sys.conf /etc/modprobe.d/
 # CRITICAL on this chassis — prevents a boot freeze (see file comments)
 sudo cp system/modprobe.d/hid-ite8291r3-blacklist.conf /etc/modprobe.d/
 
-# Non-root device + EC access
+# Non-root device + EC access. The group gets the hardware files.
+sudo groupadd -rf hwctl && sudo usermod -aG hwctl "$USER"
 sudo install -m644 system/udev/70-control-center.rules /etc/udev/rules.d/
 sudo cp system/systemd/control-center-hw-perms.service /etc/systemd/system/
 sudo udevadm control --reload-rules && sudo udevadm trigger
 sudo systemctl daemon-reload
 sudo systemctl enable --now control-center-hw-perms.service
 
-sudo reboot   # confirms the modprobe.d changes stick
+sudo reboot   # applies the group and confirms the modprobe.d changes stick
 ```
 
 **Already had `hw-perms` installed?** Re-copy and restart it — it now also
@@ -51,57 +57,43 @@ sudo systemctl restart control-center-hw-perms.service
 ls -l /sys/devices/system/cpu/cpu2/online   # should be -rw-rw---- root hwctl
 ```
 
-## Optional: fan-safety watchdog
+## The old fan watchdog
 
-Reverts the fan to Intelligent if the EC is left in Custom mode while the
-GUI isn't running — covers the `kill -9`/OOM cases an in-process fix can't.
-One-shot binary on a timer, not a daemon; see
-`crates/ec-hal/examples/fan_watchdog.rs`.
+Removed: the fan curve it guarded against is gone. If you installed it:
 
 ```bash
-cargo build --release --example fan_watchdog -p ec-hal
-# root runs it, so install a root-owned copy (never exec the user-writable build)
-sudo install -m755 -o root -g root target/release/examples/fan_watchdog /usr/local/sbin/fan_watchdog
-
-sudo cp system/systemd/control-center-fan-watchdog.service /etc/systemd/system/
-sudo cp system/systemd/control-center-fan-watchdog.timer /etc/systemd/system/
+sudo systemctl disable --now control-center-fan-watchdog.timer
+sudo rm /etc/systemd/system/control-center-fan-watchdog.{service,timer} /usr/local/sbin/fan_watchdog
 sudo systemctl daemon-reload
-sudo systemctl enable --now control-center-fan-watchdog.timer
 ```
 
-## Optional: system power-profile sync
+## The service
 
-Mirrors the EC's active mode onto `power-profiles-daemon` (Office →
-power-saver, Balanced → balanced, Turbo → performance). Reacts to the
-chassis button, the GUI, and profiles picked in the desktop shell — those
-it adopts rather than overrides. No notification of its own; the shell
-already shows one.
+`control-center daemon` is the one program that changes the hardware; the
+window and the commands ask it. While it runs it:
 
-On battery it also caps the CPU to 2.1GHz, takes most cores offline, drops
-the panel to 60Hz, sets PCIe ASPM to `powersave` and shortens the audio
-codec's idle timeout — all reverted on AC. Needs the `hw-perms` service
-above for the root-owned sysfs files.
+- follows the EC's mode with the system power profile (Office → power-saver,
+  Gaming → balanced, Turbo → performance), adopting a profile picked elsewhere;
+- on battery caps the CPU to 2.1GHz, takes most cores offline, drops the panel
+  to 60Hz, sets PCIe ASPM to `powersave` and shortens the audio codec's idle
+  timeout, all reverted on AC (needs the `hw-perms` service above);
+- runs the mode button (Office, Gaming, Turbo, then your saved profile
+  "Gaming" on mains or "Battery_Mode" on battery) and the keyboard light keys,
+  with a notification for each (needs the `hwctl` group, `acpi_call` and the
+  udev rule);
+- keeps keyboard animations going with the window closed.
 
-`crates/ec-hal/examples/power_profile_sync.rs` has the reasoning: why it
-watches two EC registers, and why the button needs a kernel-log fallback on
-some boots.
-
-A `--user` service, so no `sudo` to install:
+Install or update it, without `sudo`:
 
 ```bash
-cargo build --release --example power_profile_sync -p ec-hal
-install -Dm755 target/release/examples/power_profile_sync ~/.local/bin/power_profile_sync
-
-mkdir -p ~/.config/systemd/user
-cp system/systemd/control-center-power-profile-sync.service ~/.config/systemd/user/
-systemctl --user daemon-reload
-systemctl --user enable --now control-center-power-profile-sync.service
-
-journalctl --user -u control-center-power-profile-sync.service -f   # watch it live
+system/install-service.sh
+journalctl --user -u control-center -f   # watch it
 ```
 
-Both services run an installed copy of the binary, so re-run the build and
-`install` steps after pulling changes.
+It replaces `control-center-power-profile-sync.service`, which the script turns
+off. Your saved data is in `data/control-center.db` in this folder; it is filled
+once from `~/.config/rgb-fan-controller/` and
+`~/.local/state/control-center/factory_tables.json`, which are left as they are.
 
 If the profile switch works but the 60Hz step doesn't, `hyprctl` can't reach
 the compositor from the service. Check with `systemctl --user

@@ -1,8 +1,7 @@
 //! Raw `/proc/acpi/call` transport.
 //!
-//! This is the single place that actually talks to the ACPI method
-//! `\_SB.AMW0.WMBC`. Everything above this (register validation, fan/power
-//! logic) lives in `lib.rs` and never touches a file descriptor directly.
+//! This is the single place that actually writes `/proc/acpi/call`. Everything above this (register validation, fan/power
+//! logic) lives elsewhere and never touches a file descriptor directly.
 
 use std::fs::OpenOptions;
 use std::io::{Read, Write};
@@ -84,55 +83,17 @@ fn acpi_lock() -> Option<AcpiLock> {
     }
 }
 
-/// Execute one ACPI call: write `\_SB.AMW0.WMBC 0 4 <data>`, then read back
-/// the response buffer and decode it to an integer.
-///
-/// Mirrors `ECController._acpi_call`, including the sudo-tee/sudo-cat
-/// fallback path for when `/proc/acpi/call` isn't world-writable (i.e. the
-/// `acpi-call-perms.service` isn't installed/running yet). One deliberate
-/// deviation from the Python: sudo runs with `-n` so it can never sit on an
-/// interactive password prompt and wedge the hardware worker thread.
-pub fn acpi_call(data: u64) -> Result<u64, EcError> {
-    let raw = acpi_call_raw(&format!("\\_SB.AMW0.WMBC 0 4 {data}"))?;
-    decode_wmbc_reply(&raw)
-}
-
-/// Decode `/proc/acpi/call`'s reply to a `WMBC 0 4` call.
-pub fn decode_wmbc_reply(raw: &str) -> Result<u64, EcError> {
-    let raw = raw.trim().trim_end_matches('\0');
-
-    // acpi_call reports ACPI failures in-band; decoding them as 0 once made
-    // every failed read look like a real zero. An empty reply is a successful
-    // void method, so it must not count as failure.
-    if raw.starts_with("Error") || raw.contains("AE_") {
-        return Err(EcError::ParseResponse(format!("acpi_call returned {raw:?}")));
-    }
-
-    if raw.starts_with('{') {
-        // RKBC/WKBC fill AC00 with 0xFE.. when the EC mailbox times out or is
-        // busy; a real request always has byte 3 == 0 (DSDT, saved 2026 BIOS).
-        let bytes = buffer_bytes(raw);
-        if bytes.len() >= 4 && bytes[..4] == [0xFE; 4] {
-            return Err(EcError::ParseResponse("EC mailbox timed out or busy (0xFE fill)".into()));
-        }
-        Ok(buffer_to_int(raw))
-    } else {
-        Ok(u64::from_str_radix(raw.trim_start_matches("0x"), 16).unwrap_or_else(|_| buffer_to_int(raw)))
-    }
-}
-
 /// Invoke an arbitrary AML method by path and return the raw response text.
 ///
-/// This is the un-decoded sibling of [`acpi_call`] — same transport (including
-/// the sudo-tee/sudo-cat fallback), but the caller chooses the whole command
-/// string and interprets the reply itself. Needed by callers that talk to
-/// methods other than `WMBC`, e.g. `battery-hal`'s dGPU `_PS3` power-down.
+/// The caller chooses the whole command and reads the reply itself. Falls back
+/// to `sudo -n tee`/`cat` when the file is not writable.
 ///
 /// `/proc/acpi/call` is a single global rendezvous point — one writer's
 /// command must be read back before the next write, or replies interleave.
 /// Every caller in this workspace funnels through here and runs on the GUI's
 /// single worker thread, which is what keeps that safe.
 pub fn acpi_call_raw(cmd: &str) -> Result<String, EcError> {
+    crate::model::check_this_machine()?;
     if !acpi_available() {
         return Err(EcError::AcpiUnavailable);
     }
@@ -219,54 +180,9 @@ fn read_via_sudo() -> Result<String, EcError> {
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }
 
-fn buffer_bytes(raw: &str) -> Vec<u8> {
-    raw.replace(['{', '}'], "")
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .filter_map(|p| u8::from_str_radix(p.trim_start_matches("0x"), 16).ok())
-        .collect()
-}
-
-/// Parse an ACPI buffer response like `{0x51, 0x07, 0x00, 0x00, ...}`.
-///
-/// The register value is byte 0: RKBC stores the EC's reply in SA00/SA01
-/// (AC00 bytes 0/1) and OEMG returns AC00, so byte 2 is only the request's
-/// own byte 2, always 0 for a read (DSDT of the saved 2026 BIOS).
-pub fn buffer_to_int(raw: &str) -> u64 {
-    buffer_bytes(raw).first().copied().unwrap_or(0) as u64
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn reply(first: [u8; 4]) -> String {
-        let mut b = [0u8; 40];
-        b[..4].copy_from_slice(&first);
-        let s: Vec<String> = b.iter().map(|x| format!("0x{x:02x}")).collect();
-        format!("{{{}}}", s.join(", "))
-    }
-
-    #[test]
-    fn read_value_is_byte_zero() {
-        // RKBC of 0x0751 returning 0xA0: SA00=CMDL, SA01=CMDH, byte 2 untouched.
-        assert_eq!(decode_wmbc_reply(&reply([0xA0, 0x00, 0x00, 0x00])).unwrap(), 0xA0);
-        assert_eq!(decode_wmbc_reply(&reply([0x01, 0x07, 0x00, 0x00])).unwrap(), 0x01);
-    }
-
-    #[test]
-    fn mailbox_timeout_fill_is_an_error() {
-        assert!(decode_wmbc_reply(&reply([0xFE; 4])).is_err());
-        // 0xFE as a genuine register value is still a value.
-        assert_eq!(decode_wmbc_reply(&reply([0xFE, 0xFE, 0x00, 0x00])).unwrap(), 0xFE);
-    }
-
-    #[test]
-    fn in_band_error_is_an_error_and_void_is_ok() {
-        assert!(decode_wmbc_reply("Error: AE_BAD_PARAMETER").is_err());
-        assert_eq!(decode_wmbc_reply("0x55").unwrap(), 0x55);
-    }
 
     struct CountingWriter {
         calls: usize,
@@ -288,8 +204,8 @@ mod tests {
         // acpi_call runs every write() as its own command; a separate "\n"
         // write ran "" and overwrote the reply with AE_BAD_PARAMETER.
         let mut w = CountingWriter { calls: 0, data: Vec::new() };
-        write_cmd(&mut w, "\\_SB.AMW0.WMBC 0 4 1873").unwrap();
+        write_cmd(&mut w, "\\_SB.INOU.ECRR 0x751").unwrap();
         assert_eq!(w.calls, 1);
-        assert_eq!(w.data, b"\\_SB.AMW0.WMBC 0 4 1873\n");
+        assert_eq!(w.data, b"\\_SB.INOU.ECRR 0x751\n");
     }
 }

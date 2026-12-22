@@ -15,68 +15,43 @@ from one native app with no browser layer.
 
 ## Features
 
-* 🌀 **Performance modes:** Office, Balanced and Turbo, plus a Boost fan mode,
-  read back from the EC so the app always shows the mode that is really live
-* ⚡ **Power limits:** PL1/PL2/PL4/tau behind an explicit "Apply limits" button
-* 🔋 **Battery optimizer:** 13 reversible power-saving steps, run on demand
-* 💡 **Built-in keyboard RGB** (ITE 8291): per-key colour, brightness, six effects
+* 🌀 **Performance modes:** Office, Gaming and Turbo, written the way the
+  Windows Control Center writes them
+* 🌬️ **Fan speed slider:** Auto, a minimum speed under the mode's curve, or Max
+  (fan boost)
+* 🧩 **BIOS page:** show or hide the CPU Advanced Performance Menu; see the
+  other hidden firmware settings
+* 🛠️ **Custom mode:** five named profiles with PL1/PL2/PL4, CPU temperature
+  limit, fan switch speed, fan curve and optional GPU clock offsets
+* 🚀 **GPU:** Turbo "OC ON" (core +150 MHz) and profile offsets, set through
+  [LACT](https://github.com/ilya-zlobintsev/LACT); your own offsets come back
+  when you choose another mode in the app (not with the laptop's mode button)
+* 🔌 **Battery protection:** High capacity, Balanced or Stationary
+* 🔋 **Battery saver:** reversible power-saving steps, run on demand
+* 💡 **Built-in keyboard RGB** (ITE 8291): click or drag to paint keys,
+  brightness, the vendor's nine effects
 * ⌨️ **External RGB devices:** Redragon K552 and Logitech G502 HERO
 * 🎮 **GPU telemetry** via NVML, with an `nvidia-smi` fallback
-* 🔬 **EC viewer:** the live 256-byte EC window with known offsets decoded
 * 💾 **Profiles:** save and restore colour state across all devices
-* 🖥️ **Native egui GUI:** six tabs (Dashboard, Keyboard, Power, Battery, Devices, EC viewer)
-* 🧾 **Command-line tool:** `control-center-cli` for scripts, status bars and desktop shells
-* 🔄 **Power-profile sync:** mirrors the EC mode onto `power-profiles-daemon`
-* 🛟 **Fan-safety watchdog:** reverts a stuck custom fan curve if the app is gone
+* 🖥️ **Native egui window:** Performance, Custom, Keyboard, Battery,
+  Devices and BIOS pages
+* 🧾 **Commands:** `control-center status` and friends, for scripts and desktop shells
+* 🔄 **One service** (a `--user` unit) that does the hardware work: the system
+  power profile follows the mode, on battery it saves power, the mode button and
+  light keys work with the window closed
 
----
+```text
+control-center status | watch | describe
+control-center profile office|gaming|turbo     (balanced means gaming)
+control-center profile custom                  (last applied in the app)
+control-center fan auto|boost|0-100           (never slower than this)
+control-center kbd-brightness 0-50
+control-center kbd-color R G B                 (each 0-50)
+control-center kbd-effect NAME [SPEED]         (speed 1-10)
+```
 
-## What's new
-
-Since the first upload of this Rust version:
-
-* **`control-center-cli`**: a one-shot JSON tool. It prints one JSON object per call,
-  so a status bar or desktop shell can show and switch modes without the GUI.
-  `status` only reads the EC window and `sensors`, so polling it never wakes
-  the dGPU.
-
-  ```text
-  control-center-cli status
-  control-center-cli profile office|balanced|turbo
-  control-center-cli fan auto|boost
-  control-center-cli kbd-brightness 0-50
-  control-center-cli kbd-color R G B            (each 0-50)
-  control-center-cli kbd-effect NAME [SPEED]    (speed 1-10)
-  ```
-
-* **System power-profile sync** (`power_profile_sync`, a `--user` service): it
-  maps Office → power-saver, Balanced → balanced and Turbo → performance. It
-  follows the chassis button, the GUI and the desktop's own profile switcher.
-  On battery it also caps the CPU at 2.1 GHz, takes most cores offline, drops
-  the panel to 60 Hz, sets PCIe ASPM to `powersave` and shortens the audio
-  codec's idle timeout. Everything is reverted on AC.
-* **Fan-safety watchdog** (`fan_watchdog`, a systemd timer every 2 minutes): if the
-  EC is left on a custom fan curve and the GUI is no longer running (after
-  `kill -9`, the OOM killer or a session crash), it returns the fan to automatic.
-  It recognises Office mode and leaves it alone.
-* **Stability hardening:**
-  - cross-process locking on `/proc/acpi/call`, so the GUI, the watchdog and the
-    sync service can never read each other's replies
-  - the WMI active flag is re-checked before every power-limit write
-  - a fan curve that fails halfway falls back to automatic instead of staying half-applied
-  - a panic in the hardware thread reverts the fan, shows a message and keeps
-    the app running
-  - logs persist to `~/.local/state/control-center/control-center.log`
-* **EC mode markers decoded:** offsets `0x6A/0x6B` show the active mode,
-  including battery operation, and `0x6C` the fan level (0-15). See the table below.
-* **Safer device permissions:** a new `70-control-center.rules` gives the keyboard,
-  K552 and G502 to the logged-in user only, instead of making them world-writable.
-  The EC and ACPI files belong to an `hwctl` group.
-* **Keyboard tab:** sector quick-select (WASD, arrows, function row, numpad and
-  more), an ISO layout matched to the real machine, and keys painted in their
-  real colours.
-* **Dashboard:** arc gauges for CPU, GPU and board temperatures. All hardware work
-  runs on a worker thread, so the UI never stalls.
+A mode change takes about a second: some 110 writes straight to the EC's RAM
+(`\_SB.INOU`), 1 ms apart.
 
 ---
 
@@ -99,89 +74,47 @@ from this project blindly.**
 
 ### Validation status
 
-| Crate | Status |
-|---|---|
-| `kbd-hal` | ✅ Colour, brightness and all effects work on the real ITE 8291 |
-| `ec-hal` | ✅ Fan modes and power-limit writes reach the EC (see Known issues) |
-| `rgb-devices` | ✅ Redragon K552 · ⏳ Logitech G502 not yet tested |
-| `cli` | ✅ Read path validated |
-| `battery-hal` | ✅ Every step records the prior state and is reversible |
-| `gpu-hal` | 🟡 NVML with an `nvidia-smi` fallback; builds, not separately hardware-checked |
-| `gui` | 🟡 Fan, power and keyboard control were confirmed in the earlier Tauri GUI; not yet re-confirmed in the egui rewrite |
-
-Implemented is not the same as hardware-validated. Anything not marked ✅
-should be treated as experimental.
+The vendor's writes were recorded on a pretend EC, then tried on this laptop
+with `tools/ec-try`: fan boost, Office, Turbo, Gaming, custom power limits and a
+custom curve worked. The app sends the same bytes (compared one by one), but its
+own binaries, the battery protection modes, the temperature limit, the fan
+switch speed and the GPU offsets have **not** been tried on the hardware yet. Keyboard, K552 and battery saver worked before this rewrite; the
+G502 has not been tried.
 
 ---
 
 ## Architecture
 
-```text
-        GUI (egui/eframe)
-               │
-               ▼
-           app-core
-               │
-  ┌────────┬───┴───────┬──────────┬──────────┬────────────┐
-  ▼        ▼           ▼          ▼          ▼            ▼
-ec-hal  power-hal  battery-hal  gpu-hal    kbd-hal    rgb-devices
-  │        │           │          │          │            │
-ACPI/EC   RAPL       sysfs    NVML/smi    ITE 8291    hidraw (K552, G502)
-
-control-center-cli      → ec-hal + kbd-hal directly (no NVML, no external HID)
-power_profile_sync,
-fan_watchdog            → ec-hal directly
-```
-
-The GUI never touches hardware itself. It sends commands to one worker thread
-and reads a telemetry snapshot back, so EC, HID, sensor and subprocess work
-never blocks the render loop.
-
-```text
-.
-├── crates/
-│   ├── app-config/    every EC address, fan curve, profile and key-zone map
-│   ├── app-core/      application state; the API the GUI calls
-│   ├── battery-hal/   on-demand battery optimizer (reversible)
-│   ├── cli/           control-center-cli, the JSON command-line tool
-│   ├── ec-hal/        EC / ACPI access, plus the watchdog and sync programs
-│   ├── gpu-hal/       GPU telemetry
-│   ├── gui/           the native egui app
-│   ├── kbd-hal/       ITE 8291 keyboard and animations
-│   ├── power-hal/     CPU power limits
-│   ├── profiles/      saved colour profiles
-│   └── rgb-devices/   Redragon K552 and Logitech G502
-├── docs/              reverse-engineering notes (see below)
-└── system/            modprobe, udev and systemd files (see system/README.md)
-```
+See [`ARCHITECTURE.md`](ARCHITECTURE.md).
 
 ---
 
-## EC mode markers
+## EC window layout
 
-The EC I/O window carries a two-byte mode marker at `0x6A/0x6B` and a 0-15 fan
-level at `0x6C`. These tell Office apart from the other `0xA0` states and show
-battery operation:
+The 256-byte read-only window is EC page `0x0400` (offset N = `0x0400+N`).
 
-| Marker | Meaning |
+| Offset | Meaning |
+|---|---|
+| `0x64/0x65` | CPU fan RPM, high byte first |
+| `0x6C/0x6D` | GPU fan RPM, high byte first |
+| `0x6A/0x6B` | PL1 / PL2 in force, watts |
+| `0x8D` | data byte of the last EC command, not a mode |
+
+| PL1 PL2 | Mode |
 |---|---|
 | `23 23` | Battery |
-| `2B ??` | Balanced (only the first byte is confirmed) |
 | `2D 2D` | Office |
+| `4B ..` or `2B ..` | Gaming |
 | `91 91` | Turbo |
 
-## Known issues
+## Known limits
 
-1. **Custom fan mode:** its `acpi_call` write reads back as Balanced in the EC.
-   It is still unexplained and needs live register sniffing to settle.
-2. **Fan RPM offsets** (`0x08/0x09`, `0xC8/0xC9`) are suspect. The real per-fan
-   speed byte appears to sit near `0x6C` as a 0-15 level. Use the `ec_snapshot`
-   and `ec_diff` examples to compare before and after states.
-3. **Power-limit writes can disturb the EC window** (the `0x60` row), a bug the
-   Python version had too. It is mitigated: a mode change writes only the
-   fan-mode register (`0x0751`), and PL1/PL2/PL4/tau sit behind the Power tab's
-   "Apply limits" button. The RAPL PL1 write is off by default
-   (`CC_ENABLE_RAPL_PL1=1` turns it on).
+1. The mode button changes the EC itself, and this app only shows it. It does
+   nothing while custom mode or a slider speed is on: the fan curve needs the EC to believe a
+   Control Center is running, which also hands the button to software. Choose
+   Office, Gaming or Turbo to get the button back.
+2. GPU power boost, fan switch speed and the keyboard/screen switches of the
+   vendor app are recorded but not offered.
 
 ---
 
@@ -207,20 +140,19 @@ Then follow **`system/README.md`**. It installs the module autoload, the
 **critical** `hid-ite8291r3` blacklist (it prevents a boot freeze on this
 chassis), the udev rule, and the service that lets your user (through the
 `hwctl` group) reach the EC without `sudo`. It also covers the optional
-watchdog and power-profile sync.
+service (`system/install-service.sh`).
 
-Run the read-only smoke test first. It reads the EC, NVML and HID but **makes
-no writes**:
+Check the readings first; `status` changes nothing:
 
 ```bash
-cargo run -p app-core --example status
+cargo run --release -- status
 ```
 
 Then start the app. Always use a release build, because a debug build of an
 immediate-mode GUI redraws noticeably slower:
 
 ```bash
-cargo run -p gui --release
+cargo run --release
 ```
 
 ---
@@ -253,7 +185,8 @@ Never copy an EC register map from another Tongfang model blindly.
 | `docs/WMI_AND_EC_FINDINGS.md` | WMI methods and EC findings |
 | `docs/WMI_AND_EC_FINDINGS.status.md` | validation status of those findings |
 | `docs/DEVELOPMENT.md` | build, test and lint commands |
-| `system/README.md` | system install, watchdog and power-profile sync |
+| `system/README.md` | system install and power-profile sync |
+| `ARCHITECTURE.md` | what each module does |
 
 ## Development
 

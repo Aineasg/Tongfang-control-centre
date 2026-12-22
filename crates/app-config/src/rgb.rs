@@ -5,7 +5,27 @@
 
 /// The ITE 8291 chip accepts brightness 0-50 internally; the GUI exposes the
 /// same 0-50 range so values map 1:1 to the hardware.
+/// The six colours the official app keeps beside yours when it saves a
+/// start-up colour (from a USB capture of it, 2026-12-19).
+pub const STARTUP_PALETTE_REST: [(u8, u8, u8); 6] =
+    [(0xff, 0x7b, 0x00), (0xff, 0xb7, 0x00), (0x00, 0xff, 0x00), (0x00, 0xff, 0xff), (0x00, 0x00, 0xff), (0x8b, 0x00, 0xff)];
+/// The seven colours the official app gives the keyboard's effects, in slot
+/// order (USB captures, 2026-12-19). The effects take their colours from these.
+pub const EFFECT_PALETTE: [(u8, u8, u8); 7] = [
+    (0x88, 0x00, 0xff),
+    (0xff, 0x7b, 0x00),
+    (0xff, 0xb7, 0x00),
+    (0x00, 0xff, 0x00),
+    (0x00, 0xff, 0xff),
+    (0x00, 0x00, 0xff),
+    (0x8b, 0x00, 0xff),
+];
+/// The official app's pause between those commands.
+pub const STARTUP_PACKET_PAUSE_MILLISECONDS: u64 = 150;
+
 pub const MAX_BRIGHTNESS: u8 = 50;
+/// The stops the keyboard light keys move between.
+pub const KEY_LIGHT_LEVELS: [u8; 5] = [0, 12, 25, 37, MAX_BRIGHTNESS];
 
 /// 126 individually-addressable LED zones (6 rows × 21 cols on the ITE matrix).
 pub const TOTAL_ZONES: u32 = 126;
