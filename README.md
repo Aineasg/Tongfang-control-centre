@@ -5,45 +5,89 @@ It replaces my earlier Python/GTK4 control centre, which is now deprecated.
 
 It controls fans, power profiles, the RGB keyboard, external RGB devices and
 battery tuning through the Embedded Controller (EC), ACPI/WMI, HID and sysfs,
-from one native app with no browser layer.
+from one native program with no browser layer: a background service that does
+the hardware work, and a window and commands that talk to it.
+
+<img src="docs/screenshots/performance.png" alt="The Performance page: Office, Balanced, Turbo and Custom, live temperatures and fan speeds, and the fan speed slider" width="900">
 
 > ⚠️ **Hardware warning:** this software writes to the EC and calls ACPI
 > methods. Every EC address in it is calibrated to one machine, a Tongfang/AiStone
-> **X6RP57TW** (XMG PRO 16 VE). **Do not assume it is safe on another laptop.**
+> **X6RP57TW** (XMG PRO 16 VE). On any other model it refuses to write to the EC or
+> the firmware, and `control-center status` says why. **Do not work around that
+> without checking your own laptop's values first.**
 
 ---
 
+## What's new (December 2026)
+
+* **One program, one service.** `control-center` replaces the separate window,
+  command-line and power-sync programs. Hotkeys, animations and battery savings
+  keep working with the window closed.
+* **Custom mode with five named profiles:** power limits, temperature limit, fan
+  curve and optional GPU clock offsets.
+* **The laptop's mode button** goes Office, Balanced, Turbo, then a saved profile.
+* **A notification for every mode change**, whoever made it.
+* **Faster:** a mode change shows at once and takes about a second to write.
+* **Safer:** no EC or firmware writes on a laptop model that was not tested.
+* **All settings in one database**, with every save kept as a version. Older
+  settings are imported once.
+* **Light in the background:** nothing is polled while the window is hidden, and a
+  sleeping NVIDIA card is not woken.
+
+The full list is in [`CHANGELOG.md`](CHANGELOG.md).
+
 ## Features
 
-* 🌀 **Performance modes:** Office, Gaming and Turbo, written the way the
-  Windows Control Center writes them
+* 🌀 **Performance modes:** Office, Balanced and Turbo, written the way the
+  Windows Control Center writes them (it calls Balanced "Gaming")
 * 🌬️ **Fan speed slider:** Auto, a minimum speed under the mode's curve, or Max
   (fan boost)
+* 🛠️ **Custom mode:** five named profiles with PL1/PL2/PL4, CPU temperature
+  limit, delay between fan speed steps, one fan curve or separate CPU and GPU
+  curves, and optional GPU clock offsets. A curve at 100% everywhere runs the fans
+  at their true maximum
+* 🔘 **Mode button:** Office, Balanced, Turbo, then your saved profile named
+  "Gaming" on mains or "Battery_Mode" on battery
+* 🚀 **GPU:** Turbo can also overclock (core +150 MHz), and profiles can carry
+  offsets, both set through [LACT](https://github.com/ilya-zlobintsev/LACT). Your own offsets come back
+  when you choose another mode
+* 🔋 **On battery** the service caps the CPU at 2.1 GHz, switches most cores off,
+  drops the built-in screen to 60 Hz (Hyprland only) and saves PCIe and audio power. All of
+  it is undone on mains
+* 🪫 **Battery saver:** deeper power-saving steps, run on demand and reversible
+* 🔌 **Battery protection:** High capacity, Balanced or Stationary
+* 💡 **Built-in keyboard RGB** (ITE 8291): click or drag to paint keys, colour
+  whole groups, the vendor's nine effects, the app's own animations, the light
+  keys, and one colour or effect kept as the start-up light
+* ⌨️ **External RGB devices:** Redragon K552 and Logitech G502 HERO
 * 🧩 **BIOS page:** show or hide the CPU Advanced Performance Menu; see the
   other hidden firmware settings
-* 🛠️ **Custom mode:** five named profiles with PL1/PL2/PL4, CPU temperature
-  limit, fan switch speed, fan curve and optional GPU clock offsets
-* 🚀 **GPU:** Turbo "OC ON" (core +150 MHz) and profile offsets, set through
-  [LACT](https://github.com/ilya-zlobintsev/LACT); your own offsets come back
-  when you choose another mode in the app (not with the laptop's mode button)
-* 🔌 **Battery protection:** High capacity, Balanced or Stationary
-* 🔋 **Battery saver:** reversible power-saving steps, run on demand
-* 💡 **Built-in keyboard RGB** (ITE 8291): click or drag to paint keys,
-  brightness, the vendor's nine effects
-* ⌨️ **External RGB devices:** Redragon K552 and Logitech G502 HERO
+* 🔄 **Follows the desktop:** the system power profile follows the mode, and a
+  profile picked elsewhere changes the mode
 * 🎮 **GPU telemetry** via NVML, with an `nvidia-smi` fallback
 * 💾 **Profiles:** save and restore colour state across all devices
-* 🖥️ **Native egui window:** Performance, Custom, Keyboard, Battery,
-  Devices and BIOS pages
-* 🧾 **Commands:** `control-center status` and friends, for scripts and desktop shells
-* 🔄 **One service** (a `--user` unit) that does the hardware work: the system
-  power profile follows the mode, on battery it saves power, the mode button and
-  light keys work with the window closed
+* 🧾 **Commands** that print JSON, for scripts and desktop shells
+
+<table>
+<tr>
+<td width="50%"><img src="docs/screenshots/custom.png" alt="The Custom page"><br><sub><b>Custom</b>: power limits, temperature limit and fan curve</sub></td>
+<td width="50%"><img src="docs/screenshots/keyboard.png" alt="The Keyboard page"><br><sub><b>Keyboard</b>: paint keys, groups or the whole keyboard</sub></td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/devices.png" alt="The Devices page"><br><sub><b>Devices</b>: external keyboard and mouse lighting</sub></td>
+<td></td>
+</tr>
+</table>
+
+<sub>The readings in these pictures are examples.</sub>
 
 ```text
-control-center status | watch | describe
-control-center profile office|gaming|turbo     (balanced means gaming)
-control-center profile custom                  (last applied in the app)
+control-center                                 (opens the window)
+control-center daemon                          (the service)
+control-center status | watch | describe       (status only reads)
+control-center events [--codes]                (shows what a hotkey sends)
+control-center profile office|balanced|turbo
+control-center profile custom [0-4]            (no number: last applied)
 control-center fan auto|boost|0-100           (never slower than this)
 control-center kbd-brightness 0-50
 control-center kbd-color R G B                 (each 0-50)
@@ -74,12 +118,15 @@ from this project blindly.**
 
 ### Validation status
 
-The vendor's writes were recorded on a pretend EC, then tried on this laptop
-with `tools/ec-try`: fan boost, Office, Turbo, Gaming, custom power limits and a
-custom curve worked. The app sends the same bytes (compared one by one), but its
-own binaries, the battery protection modes, the temperature limit, the fan
-switch speed and the GPU offsets have **not** been tried on the hardware yet. Keyboard, K552 and battery saver worked before this rewrite; the
-G502 has not been tried.
+The vendor's writes were recorded on a pretend EC, and the app sends the same
+bytes (compared one by one).
+
+| Tried on the laptop | Not confirmed on the laptop yet |
+|---|---|
+| Office, Balanced, Turbo and fan boost | battery protection modes |
+| custom power limits and a custom fan curve | CPU temperature limit |
+| showing and hiding the BIOS menu | effect of the delay between fan speed steps |
+| built-in keyboard lighting, K552 | GPU offsets, Logitech G502 |
 
 ---
 
@@ -109,12 +156,13 @@ The 256-byte read-only window is EC page `0x0400` (offset N = `0x0400+N`).
 
 ## Known limits
 
-1. The mode button changes the EC itself, and this app only shows it. It does
-   nothing while custom mode or a slider speed is on: the fan curve needs the EC to believe a
-   Control Center is running, which also hands the button to software. Choose
-   Office, Gaming or Turbo to get the button back.
-2. GPU power boost, fan switch speed and the keyboard/screen switches of the
-   vendor app are recorded but not offered.
+1. The mode button belongs to the service while it runs. When the service stops
+   normally the button goes back to the firmware, unless a custom fan curve is in
+   use: the EC only follows one while it believes a Control Center is running.
+2. The other switches of the vendor app (webcam, USB, touchpad, Fn lock, idle
+   timer) are not offered.
+3. On a locked-down kernel `acpi_call` cannot load, so nothing can be written to
+   the EC. Restart into a normal kernel.
 
 ---
 
@@ -129,6 +177,8 @@ cd Tongfang-control-centre
 cargo build --workspace --release
 ```
 
+It needs Rust 1.100 or newer.
+
 Load the kernel modules:
 
 ```bash
@@ -139,8 +189,7 @@ sudo modprobe ec_sys write_support=1
 Then follow **`system/README.md`**. It installs the module autoload, the
 **critical** `hid-ite8291r3` blacklist (it prevents a boot freeze on this
 chassis), the udev rule, and the service that lets your user (through the
-`hwctl` group) reach the EC without `sudo`. It also covers the optional
-service (`system/install-service.sh`).
+`hwctl` group) reach the EC without `sudo`.
 
 Check the readings first; `status` changes nothing:
 
@@ -148,12 +197,14 @@ Check the readings first; `status` changes nothing:
 cargo run --release -- status
 ```
 
-Then start the app. Always use a release build, because a debug build of an
-immediate-mode GUI redraws noticeably slower:
+Then install the service. It writes to the EC as soon as it starts, and the window
+and the commands need it:
 
 ```bash
-cargo run --release
+system/install-service.sh
 ```
+
+This puts the program in `~/.local/bin`. Run `control-center` to open the window.
 
 ---
 
@@ -185,7 +236,8 @@ Never copy an EC register map from another Tongfang model blindly.
 | `docs/WMI_AND_EC_FINDINGS.md` | WMI methods and EC findings |
 | `docs/WMI_AND_EC_FINDINGS.status.md` | validation status of those findings |
 | `docs/DEVELOPMENT.md` | build, test and lint commands |
-| `system/README.md` | system install and power-profile sync |
+| `system/README.md` | system install and what the service does |
+| `CHANGELOG.md` | what changed and why |
 | `ARCHITECTURE.md` | what each module does |
 
 ## Development

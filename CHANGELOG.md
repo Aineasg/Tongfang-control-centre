@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-23 — Security updates of the libraries
+
+**Why:** RUSTSEC-2026-0459 (the SQLite binding). The program uses the system's
+SQLite, which is current; the binding is now too, and the lock file has no known
+advisory left.
+
+- rusqlite 0.37 -> 0.44, libsqlite3-sys 0.41, and newer libc, rustix and tokio.
+
 ## 2026-12-21 — The window no longer freezes while hidden
 
 **Why:** Hyprland said "Application Not Responding". Drawing waited for the

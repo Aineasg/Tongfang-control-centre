@@ -10,17 +10,17 @@ The Windows app is organised as 6 sections. Status is against what
 |---|---|---|
 | **Performance** | Office / Gaming / Turbo mode | ✅ vendor's recorded writes |
 | | Turbo → Quiet vs Extreme sub-mode | ❌ not recorded |
-| | GPU Overclocking toggle | ❌ |
-| | Custom Mode | ✅ one saved setup (no named profiles) |
-| | SPC: CPU temp limit, PL1/PL2/PL4 sliders | 🟡 PL1/2/4; no temperature limit |
+| | GPU Overclocking toggle | ✅ through LACT |
+| | Custom Mode | ✅ five named profiles |
+| | SPC: CPU temp limit, PL1/PL2/PL4 sliders | ✅ (temperature limit not confirmed on hardware) |
 | | SPC: CPU Advanced Performance Menu | ✅ `tools/oc_menu.py` |
-| | SPC: GPU core / memory clock offset | ❌ (`gpu-hal` is read-only) |
-| | SPC: fan switch speed, Fan Boost, per-fan CPU/GPU curve editor | 🟡 boost and curves; switch speed not offered |
+| | SPC: GPU core / memory clock offset | ✅ through LACT, per custom profile |
+| | SPC: fan switch speed, Fan Boost, per-fan CPU/GPU curve editor | ✅ (switch speed not confirmed on hardware) |
 | **Light Settings** | Per-key colour (User Mode) | ✅ done, incl. real colour read-back |
 | | 13 built-in effects, brightness, speed, direction | ✅ 9 effects confirmed working |
 | | Idle timer (auto light-off) | ❌ |
-| | Startup mode | 🟡 last-state restore exists; no explicit startup profile |
-| **Battery** | High Capacity / Balanced / Stationary health modes | 🟡 `set_charge_limit` exists; not modelled as 3 named modes |
+| | Startup mode | ✅ one colour or effect |
+| **Battery** | High Capacity / Balanced / Stationary health modes | ✅ (not confirmed on hardware) |
 | | Battery status (%, remaining) | ✅ Battery tab (AC/charge/CPU/EPP/turbo/freq/PL1 + measured watts) |
 | | *(no Windows equivalent)* | ✅ on-demand power optimizer — see `BATTERY_OPTIMIZER.md` |
 | **General Settings** | Windows/Fn/Copilot key lock, OSD off, Fn lock | ❌ (some are EC-side, some are OS-side on Linux) |
