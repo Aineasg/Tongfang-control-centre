@@ -124,9 +124,10 @@ bytes (compared one by one).
 | Tried on the laptop | Not confirmed on the laptop yet |
 |---|---|
 | Office, Balanced, Turbo and fan boost | battery protection modes |
-| custom power limits and a custom fan curve | CPU temperature limit |
-| showing and hiding the BIOS menu | effect of the delay between fan speed steps |
-| built-in keyboard lighting, K552 | GPU offsets, Logitech G502 |
+| custom power limits and a custom fan curve | effect of the delay between fan speed steps |
+| CPU temperature limit | GPU offsets |
+| showing and hiding the BIOS menu | |
+| built-in keyboard lighting, K552, Logitech G502 | |
 
 ---
 

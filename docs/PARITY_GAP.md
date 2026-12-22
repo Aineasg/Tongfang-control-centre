@@ -12,7 +12,7 @@ The Windows app is organised as 6 sections. Status is against what
 | | Turbo → Quiet vs Extreme sub-mode | ❌ not recorded |
 | | GPU Overclocking toggle | ✅ through LACT |
 | | Custom Mode | ✅ five named profiles |
-| | SPC: CPU temp limit, PL1/PL2/PL4 sliders | ✅ (temperature limit not confirmed on hardware) |
+| | SPC: CPU temp limit, PL1/PL2/PL4 sliders | ✅ |
 | | SPC: CPU Advanced Performance Menu | ✅ `tools/oc_menu.py` |
 | | SPC: GPU core / memory clock offset | ✅ through LACT, per custom profile |
 | | SPC: fan switch speed, Fan Boost, per-fan CPU/GPU curve editor | ✅ (switch speed not confirmed on hardware) |
